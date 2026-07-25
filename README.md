@@ -6,7 +6,7 @@
 
 This contains everything you need to run your app locally.
 
-View your app in AI Studio: https://ai.studio/apps/a5de0adb-e0c0-473c-9473-8a3380257cb0
+View your app in AI Studio: https://vyora-2rsj.onrender.com/
 
 ## Run Locally
 
