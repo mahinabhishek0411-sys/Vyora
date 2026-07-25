@@ -148,8 +148,8 @@ function saveDB(dbData: DBStructure) {
 
 async function syncToPostgreSQL(dbData: DBStructure) {
   try {
-    if (!process.env.SQL_HOST) return;
     
+    if (!process.env.DATABASE_URL) return;
     if (dbData.users) {
       for (const u of Object.values(dbData.users)) {
         if (!u || !u.id) continue;
@@ -575,6 +575,8 @@ async function startServer() {
 
       const db = loadDB();
       let user = Object.values(db.users).find(u => u.email === normalizedEmail);
+      console.log("Google email:", normalizedEmail);
+      console.log("Matched user:", user);
 
       if (!user) {
         const userId = 'usr_' + Math.random().toString(36).substr(2, 9);
@@ -873,13 +875,13 @@ async function startServer() {
   // TRANSACTIONS ENDPOINTS
   // ==========================================
 
-  app.get('/api/transactions', authenticateToken, (req: Request & { userId?: string }, res) => {
+app.get('/api/transactions', authenticateToken, (req: Request & { userId?: string }, res) => {
     const userId = req.userId!;
     const db = loadDB();
 
     const userTx = Object.values(db.transactions).filter(tx => tx.userId === userId);
     res.json(userTx);
-  });
+});
 
   app.post('/api/transactions', authenticateToken, (req: Request & { userId?: string }, res) => {
     const userId = req.userId!;
