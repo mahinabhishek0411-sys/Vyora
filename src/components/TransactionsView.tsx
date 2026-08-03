@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useMemo } from 'react';
+import { PRESET_CATEGORIES } from "../constants/categories.js";
 import { Transaction, CustomCategory, TransactionType } from '../types.js';
 import { 
   Plus, 
@@ -103,13 +104,17 @@ export default function TransactionsView({
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // Combine default & custom categories
-  const allCategoryNames = useMemo(() => {
-    const defaultNames = DEFAULT_CATEGORIES.map(c => c.name);
-    const customNames = customCategories.map(c => c.name);
-    return Array.from(new Set([...defaultNames, ...customNames]));
-  }, [customCategories]);
+// Combine shared preset & custom categories
+const allCategoryNames = useMemo(() => {
+  const customNames = customCategories.map(c => c.name);
 
+  return Array.from(
+    new Set([
+      ...PRESET_CATEGORIES,
+      ...customNames
+    ])
+  );
+}, [customCategories]);
   // Modals & Panels State
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
@@ -212,22 +217,24 @@ export default function TransactionsView({
     showToast('Transaction duplicated. Adjust details and save.');
   };
 
-  // Submit Transaction
   const handleSubmitTransaction = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!amount || Number(amount) <= 0 || !category || !date) {
-      setModalError('Please enter a valid positive amount, category, and date.');
-      return;
-    }
+  e.preventDefault();
 
-    setIsSubmitting(true);
-    setModalError('');
+  const cleanCategory = category.trim();
 
-    try {
-      const payload = {
-        amount: Number(amount),
-        type,
-        category,
+  if (!amount || Number(amount) <= 0 || !cleanCategory || !date) {
+    setModalError('Please enter a valid positive amount, category, and date.');
+    return;
+  }
+
+  setIsSubmitting(true);
+  setModalError('');
+
+  try {
+    const payload = {
+      amount: Number(amount),
+      type,
+      category: cleanCategory,
         description: description.trim(),
         paymentMethod,
         date,
@@ -919,23 +926,27 @@ export default function TransactionsView({
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-lg font-black text-white focus:border-emerald-500 outline-none"
                   />
                 </div>
+                  {/* Category Field */}
+<div>
+  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+    Category *
+  </label>
 
-                {/* Category Field */}
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
-                    Category *
-                  </label>
-                  <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white focus:border-emerald-500 outline-none"
-                  >
-                    {allCategoryNames.map((cat) => (
-                      <option key={cat} value={cat}>{cat}</option>
-                    ))}
-                  </select>
-                </div>
+  <input
+    list="category-options"
+    value={category}
+    onChange={(e) => setCategory(e.target.value)}
+    placeholder="Type or select category"
+    required
+    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white focus:border-emerald-500 outline-none"
+  />
+<datalist id="category-options">
+  {allCategoryNames.map((cat) => (
+    <option key={cat} value={cat} />
+  ))}
+</datalist>
 
+</div>
                 {/* Payment Method & Date */}
                 <div className="grid grid-cols-2 gap-3">
                   <div>

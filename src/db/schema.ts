@@ -134,9 +134,55 @@ export const categories = pgTable('categories', {
   color: text('color').default('#3B82F6').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+export const reminders = pgTable('reminders', {
+  id: text('id').primaryKey(),
 
+  userId: text('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+
+  title: text('title').notNull(),
+
+  amount: doublePrecision('amount').notNull(),
+
+  dueDate: text('due_date').notNull(),
+
+  type: text('type').notNull(), // bill | emi | salary | etc.
+
+  isPaid: boolean('is_paid').default(false).notNull(),
+
+  isRecurring: boolean('is_recurring').default(false).notNull(),
+
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+export const achievements = pgTable('achievements', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  title: text('title').notNull(),
+  description: text('description').notNull(),
+  icon: text('icon').notNull(),
+  dateEarned: text('date_earned').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+export const challenges = pgTable('challenges', {
+  id: text('id').primaryKey(),
+
+  title: text('title').notNull(),
+
+  description: text('description').notNull(),
+
+  type: text('type').notNull(),
+
+  targetValue: doublePrecision('target_value').notNull(),
+
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
 // Relationships definitions for easy querying
 export const usersRelations = relations(users, ({ many }) => ({
+  reminders: many(reminders),
+achievements: many(achievements),
   transactions: many(transactions),
   budgets: many(budgets),
   goals: many(goals),
@@ -208,3 +254,19 @@ export const settingsRelations = relations(settings, ({ one }) => ({
     references: [users.id],
   }),
 }));
+export const remindersRelations = relations(reminders, ({ one }) => ({
+  user: one(users, {
+    fields: [reminders.userId],
+    references: [users.id],
+  }),
+}));
+
+
+export const achievementsRelations = relations(achievements, ({ one }) => ({
+  user: one(users, {
+    fields: [achievements.userId],
+    references: [users.id],
+  }),
+}));
+
+export const challengesRelations = relations(challenges, () => ({}));

@@ -2,8 +2,8 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import React, { useState } from 'react';
+import { PRESET_CATEGORIES } from "../constants/categories";
 import { Budget, Transaction, CustomCategory } from '../types.js';
 import { Plus, Trash2, Edit3, ShieldCheck, AlertTriangle, CheckCircle, Info, PieChart, AlertCircle, ArrowUpRight } from 'lucide-react';
 
@@ -25,10 +25,7 @@ export default function BudgetsView({
   onDeleteBudget
 }: BudgetsViewProps) {
 
-  const PRESET_CATEGORIES = [
-    'Food', 'Travel', 'Shopping', 'Rent', 'Electricity', 'Water Bill', 
-    'Internet', 'Medical', 'Education', 'Entertainment', 'Others'
-  ];
+
 
   const categories = Array.from(new Set([
     ...PRESET_CATEGORIES, 
@@ -211,15 +208,20 @@ export default function BudgetsView({
           <form onSubmit={handleCreateBudget} className="space-y-4">
             <div>
               <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Category</label>
-              <select
-                value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value)}
-                className="w-full bg-slate-900/60 border border-slate-700/60 rounded-xl px-4 py-2.5 text-sm text-white focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 outline-none"
-              >
-                {categories.map((cat) => (
-                  <option key={cat} value={cat}>{cat}</option>
-                ))}
-              </select>
+              <input
+  list="budget-category-options"
+  value={selectedCategory}
+  onChange={(e) => setSelectedCategory(e.target.value)}
+  placeholder="Type or select category"
+  required
+  className="w-full bg-slate-900/60 border border-slate-700/60 rounded-xl px-4 py-2.5 text-sm text-white focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 outline-none"
+/>
+
+<datalist id="budget-category-options">
+  {categories.map((cat) => (
+    <option key={cat} value={cat} />
+  ))}
+</datalist>
             </div>
 
             <div>

@@ -27,7 +27,7 @@ import RemindersView from './components/RemindersView.tsx';
 import AdvisorView from './components/AdvisorView.tsx';
 import ReportsView from './components/ReportsView.tsx';
 import SettingsView from './components/SettingsView.tsx';
-import SmsSyncView from './components/SmsSyncView.tsx';
+import ChallengesView from './components/ChallengesView';
 // @ts-ignore
 import logoUrl from './assets/images/vyora_logo_1784370945595.jpg';
 
@@ -41,19 +41,18 @@ import {
   BarChart3, 
   BellRing, 
   Sparkles, 
+  Flame,
   FileDown, 
-  Settings, 
+  Settings,
   LogOut,
   Menu,
-  X,
   User as UserIcon,
   Sun,
   Moon,
+  X,
   Info,
-  Smartphone,
   ArrowUpRight,
   ArrowDownLeft,
-  Check
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -77,49 +76,23 @@ export default function App() {
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [challenges, setChallenges] = useState<Challenge[]>([]);
   const [achievements, setAchievements] = useState<Achievement[]>([]);
+  const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
 
   // Mobile menu control
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+useEffect(() => {
+  const handleOnline = () => setIsOnline(true);
+  const handleOffline = () => setIsOnline(false);
 
-  // Online/Offline status simulated for client SQLite
-  const [isOnline, setIsOnline] = useState(() => {
-    return localStorage.getItem('simulate_offline') !== 'true';
-  });
+  window.addEventListener("online", handleOnline);
+  window.addEventListener("offline", handleOffline);
 
-  // Background Notification Alert Sync State
-  const [activeNotificationToast, setActiveNotificationToast] = useState<{
-    id: string;
-    text: string;
-    timestamp: string;
-    parsed?: {
-      amount: number;
-      type: 'income' | 'expense';
-      category: string;
-      description: string;
-      date: string;
-      appName: string;
-      upiRef?: string;
-    };
-  } | null>(null);
-  const [dismissedAlerts, setDismissedAlerts] = useState<string[]>([]);
+  return () => {
+    window.removeEventListener("online", handleOnline);
+    window.removeEventListener("offline", handleOffline);
+  };
+}, []);
 
-  // Inline Toast Edit States
-  const [isEditingToast, setIsEditingToast] = useState(false);
-  const [toastEditAmount, setToastEditAmount] = useState<number>(0);
-  const [toastEditCategory, setToastEditCategory] = useState<string>('');
-  const [toastEditDescription, setToastEditDescription] = useState<string>('');
-  const [toastEditType, setToastEditType] = useState<'income' | 'expense'>('expense');
-
-  // Sync edit states when active notification updates
-  useEffect(() => {
-    if (activeNotificationToast && activeNotificationToast.parsed) {
-      setToastEditAmount(activeNotificationToast.parsed.amount);
-      setToastEditCategory(activeNotificationToast.parsed.category || 'Other');
-      setToastEditDescription(activeNotificationToast.parsed.description || '');
-      setToastEditType(activeNotificationToast.parsed.type || 'expense');
-      setIsEditingToast(false);
-    }
-  }, [activeNotificationToast]);
 
   // Body scroll lock on mobile menu toggle
   useEffect(() => {
@@ -133,119 +106,7 @@ export default function App() {
     };
   }, [mobileMenuOpen]);
 
-  // Poll pending notifications every 6 seconds to trigger global real-time popup
-  useEffect(() => {
-    if (!token || !isOnline) return;
 
-    const checkPendingAlerts = async () => {
-      try {
-        const res = await fetch('/api/notifications/pending', {
-          headers: { 'Authorization': `Bearer ${token}` }
-        }).catch(() => null);
-
-        if (!res) return;
-
-        if (res.status === 401 || res.status === 403) {
-          handleLogout();
-          return;
-        }
-
-        if (res.ok) {
-          const contentType = res.headers.get('content-type');
-          if (contentType && contentType.includes('application/json')) {
-            const alerts = await res.json();
-            if (Array.isArray(alerts)) {
-              if (alerts.length > 0) {
-                // Find the most recent alert that we haven't dismissed yet and isn't currently active
-                const freshAlert = alerts.find((a: any) => !dismissedAlerts.includes(a.id));
-                if (freshAlert) {
-                  setActiveNotificationToast(freshAlert);
-                }
-              } else {
-                setActiveNotificationToast(null);
-              }
-            }
-          }
-        }
-      } catch (err) {
-        // Silently swallow fetch network errors during background polling
-      }
-    };
-
-    checkPendingAlerts();
-    const interval = setInterval(checkPendingAlerts, 6000);
-    return () => clearInterval(interval);
-  }, [token, dismissedAlerts, isOnline]);
-
-  const handleApproveAlertFromToast = async () => {
-    if (!activeNotificationToast || !activeNotificationToast.parsed) return;
-    const { id, parsed } = activeNotificationToast;
-    
-    try {
-      const success = await handleAddTransaction({
-        amount: Number(toastEditAmount),
-        type: toastEditType,
-        category: toastEditCategory || (toastEditType === 'income' ? 'Income' : 'Other'),
-        description: toastEditDescription || `Auto-Sync - ${parsed.appName || 'Notification'}`,
-        date: parsed.date || new Date().toISOString().split('T')[0],
-        upiRef: parsed.upiRef || ''
-      });
-
-      if (!success) {
-        return; // Duplicate blocked or other validation failure handled inside handleAddTransaction
-      }
-
-      // Clear from pending notifications list
-      if (isOnline) {
-        await fetch(`/api/notifications/pending/${id}`, {
-          method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-      }
-
-      setDismissedAlerts(prev => [...prev, id]);
-      setActiveNotificationToast(null);
-
-      // Audio cue for successful sync
-      try {
-        const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(523.25, audioCtx.currentTime); // C5
-        osc.frequency.setValueAtTime(659.25, audioCtx.currentTime + 0.08); // E5
-        osc.frequency.setValueAtTime(783.99, audioCtx.currentTime + 0.16); // G5
-        gain.gain.setValueAtTime(0.04, audioCtx.currentTime);
-        osc.start();
-        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.35);
-        osc.stop(audioCtx.currentTime + 0.35);
-      } catch (e) {
-        // audio context blocked
-      }
-
-    } catch (err) {
-      console.error('Error settling background alert', err);
-    }
-  };
-
-  const handleIgnoreAlertFromToast = async () => {
-    if (!activeNotificationToast) return;
-    const { id } = activeNotificationToast;
-    
-    try {
-      await fetch(`/api/notifications/pending/${id}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-
-      setDismissedAlerts(prev => [...prev, id]);
-      setActiveNotificationToast(null);
-    } catch (err) {
-      console.error('Error ignoring background alert', err);
-    }
-  };
 
   // Initialize and load user details on session start
   useEffect(() => {
@@ -385,7 +246,7 @@ export default function App() {
 
       // 2. Work Offline Strategy (Save to mock SQLite database when offline)
       if (!isOnline) {
-        const offlineId = 'offline_tx_' + Math.random().toString(36).substr(2, 9);
+        const offlineId = `offline_tx_${crypto.randomUUID()}`;
         const newTx: Transaction = {
           id: offlineId,
           userId: user?.id || 'offline_user',
@@ -433,51 +294,6 @@ export default function App() {
     }
   };
 
-  const handleSyncOfflineTransactions = async () => {
-    const offlineQueue = JSON.parse(localStorage.getItem('offline_queue') || '[]');
-    if (offlineQueue.length === 0) return;
-
-    let successCount = 0;
-    let duplicateCount = 0;
-    const remainingQueue: Transaction[] = [];
-
-    for (const tx of offlineQueue) {
-      try {
-        // Strip out client-side unique fields before sending to DB insertion
-        const { id, userId, isOffline, syncStatus, ...payload } = tx;
-        const res = await fetch('/api/transactions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify(payload)
-        });
-
-        if (res.status === 409) {
-          duplicateCount++;
-          // Skip, treated as successfully processed to avoid double syncing
-        } else if (res.ok) {
-          successCount++;
-        } else {
-          remainingQueue.push(tx); // Retain in queue to retry
-        }
-      } catch (err) {
-        remainingQueue.push(tx);
-      }
-    }
-
-    localStorage.setItem('offline_queue', JSON.stringify(remainingQueue));
-    await loadUserData(); // reload all charts and dashboard stats
-
-    if (successCount > 0 || duplicateCount > 0) {
-      let msg = `Sync Complete! Synchronized ${successCount} offline transactions from SQLite to Cloud Firestore.`;
-      if (duplicateCount > 0) {
-        msg += ` Excluded ${duplicateCount} duplicate entries.`;
-      }
-      alert(msg);
-    }
-  };
 
   const handleEditTransaction = async (id: string, txPayload: Partial<Transaction>) => {
     try {
@@ -534,7 +350,31 @@ export default function App() {
       console.error(err);
     }
   };
+const handleEditBudget = async (
+  id: string,
+  budgetPayload: Partial<Budget>
+) => {
+  try {
+    const res = await fetch(`/api/budgets/${id}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(budgetPayload),
+    });
 
+    if (!res.ok) throw new Error("Budget update failed");
+
+    const updatedBudget = await res.json();
+
+    setBudgets(prev =>
+      prev.map(b => (b.id === id ? updatedBudget : b))
+    );
+  } catch (err) {
+    console.error(err);
+  }
+};
   const handleDeleteBudget = async (id: string) => {
     try {
       const res = await fetch(`/api/budgets/${id}`, {
@@ -761,7 +601,6 @@ export default function App() {
   const MENU_ITEMS = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'transactions', label: 'Transactions Ledger', icon: ArrowLeftRight },
-    { id: 'sms_sync', label: 'SMS & GPay Sync', icon: Smartphone },
     { id: 'budget', label: 'Budget Planner', icon: TrendingDown },
     { id: 'savings', label: 'Savings Hub', icon: PiggyBank },
     { id: 'goals', label: 'Savings Goals', icon: Target },
@@ -1003,26 +842,16 @@ export default function App() {
           />
         )}
 
-        {currentView === 'sms_sync' && (
-          <SmsSyncView
-            onAddTransaction={handleAddTransaction}
-            customCategories={customCategories}
-            isOnline={isOnline}
-            setIsOnline={setIsOnline}
-            onSyncOffline={handleSyncOfflineTransactions}
-          />
-        )}
-
-        {currentView === 'budget' && (
-          <BudgetsView
-            budgets={budgets}
-            transactions={transactions}
-            customCategories={customCategories}
-            onAddBudget={handleAddBudget}
-            onDeleteBudget={handleDeleteBudget}
-          />
-        )}
-
+{currentView === 'budget' && (
+  <BudgetsView
+    budgets={budgets}
+    transactions={transactions}
+    customCategories={customCategories}
+    onAddBudget={handleAddBudget}
+    onEditBudget={handleEditBudget}
+    onDeleteBudget={handleDeleteBudget}
+  />
+)}
         {currentView === 'savings' && (
           <CurrentSavingsView
             transactions={transactions}
@@ -1089,166 +918,6 @@ export default function App() {
           />
         )}
       </main>
-
-      {/* Global Interactive Notification Sync Toast popup */}
-      <AnimatePresence>
-        {activeNotificationToast && activeNotificationToast.parsed && (
-          <motion.div 
-            initial={{ opacity: 0, y: 50, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 50, scale: 0.95 }}
-            transition={{ type: "spring", stiffness: 400, damping: 25 }}
-            className="fixed bottom-6 right-6 z-50 w-full max-w-sm md:max-w-md bg-slate-950/95 border border-slate-800 rounded-3xl p-5 shadow-2xl backdrop-blur-md space-y-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <span className="flex h-2.5 w-2.5 relative">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-                </span>
-                <h4 className="text-xs font-black text-emerald-400 tracking-wider uppercase flex items-center gap-1.5">
-                  <Smartphone className="h-4 w-4" />
-                  Live Notification Alert Sync
-                </h4>
-              </div>
-              <button
-                onClick={handleIgnoreAlertFromToast}
-                className="p-1 text-slate-500 hover:text-white transition-colors cursor-pointer"
-                title="Close and ignore notification alert"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Prompt Callout matching the exact user request template */}
-            <div className="bg-emerald-500/10 border border-emerald-500/20 p-3.5 rounded-2xl">
-              <p className="text-xs font-bold text-slate-100 leading-snug">
-                ₹{toastEditAmount} {toastEditType === 'expense' ? 'spent at' : 'received from'} {toastEditDescription || activeNotificationToast.parsed.appName || 'Merchant'}. Would you like to save this transaction?
-              </p>
-            </div>
-
-            <div className="space-y-3">
-              <div className="bg-slate-900/60 p-3 rounded-2xl border border-slate-800/40 text-[10px] text-slate-400 italic leading-relaxed">
-                Raw SMS: "{activeNotificationToast.text}"
-              </div>
-
-              {!isEditingToast ? (
-                /* Static view mode */
-                <div className="grid grid-cols-2 gap-3 text-[11px] bg-slate-900/30 p-3 rounded-2xl border border-slate-900">
-                  <div>
-                    <span className="block text-slate-500 font-bold uppercase tracking-wider text-[9px] mb-0.5">Settle Amount</span>
-                    <span className="text-xs font-black text-white">₹{toastEditAmount}</span>
-                  </div>
-                  <div>
-                    <span className="block text-slate-500 font-bold uppercase tracking-wider text-[9px] mb-0.5">Direction</span>
-                    <span className={`text-xs font-black capitalize ${toastEditType === 'income' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {toastEditType}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-slate-500 font-bold uppercase tracking-wider text-[9px] mb-0.5">Category</span>
-                    <span className="text-slate-300 font-black">{toastEditCategory}</span>
-                  </div>
-                  <div>
-                    <span className="block text-slate-500 font-bold uppercase tracking-wider text-[9px] mb-0.5">UPI Ref ID</span>
-                    <span className="text-slate-400 font-mono text-[10px] truncate block">{activeNotificationToast.parsed.upiRef || 'Generating...'}</span>
-                  </div>
-                </div>
-              ) : (
-                /* Interactive edit mode */
-                <div className="space-y-3 p-3 bg-slate-900/40 rounded-2xl border border-slate-900 text-xs">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Amount (₹)</label>
-                      <input 
-                        type="number"
-                        value={toastEditAmount}
-                        onChange={e => setToastEditAmount(Number(e.target.value))}
-                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-white font-bold text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Type</label>
-                      <select
-                        value={toastEditType}
-                        onChange={e => setToastEditType(e.target.value as 'income' | 'expense')}
-                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-white text-xs font-bold"
-                      >
-                        <option value="expense">Expense</option>
-                        <option value="income">Income</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Description / Merchant</label>
-                    <input 
-                      type="text"
-                      value={toastEditDescription}
-                      onChange={e => setToastEditDescription(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-white text-xs font-bold"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Category</label>
-                    <select
-                      value={toastEditCategory}
-                      onChange={e => setToastEditCategory(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-white text-xs font-bold"
-                    >
-                      {['Food', 'Shopping', 'Bills', 'Entertainment', 'Transportation', 'Salary', 'Other'].map(cat => (
-                        <option key={cat} value={cat}>{cat}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Action buttons mapping Save / Edit / Ignore */}
-            {!isEditingToast ? (
-              <div className="flex gap-2 pt-1">
-                <button
-                  onClick={handleIgnoreAlertFromToast}
-                  className="flex-1 py-2 px-3 bg-slate-900 hover:bg-slate-850 text-slate-400 hover:text-rose-400 font-bold text-xs rounded-xl border border-slate-800/80 transition-all cursor-pointer text-center"
-                >
-                  Ignore
-                </button>
-                <button
-                  onClick={() => setIsEditingToast(true)}
-                  className="flex-1 py-2 px-3 bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold text-xs rounded-xl border border-slate-800 transition-all cursor-pointer text-center"
-                >
-                  Edit
-                </button>
-                <button
-                  onClick={handleApproveAlertFromToast}
-                  className="flex-1 py-2 px-3 bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs rounded-xl shadow-lg shadow-emerald-500/10 transition-all cursor-pointer flex items-center justify-center gap-1"
-                >
-                  <Check className="h-4 w-4" />
-                  Save
-                </button>
-              </div>
-            ) : (
-              <div className="flex gap-2 pt-1">
-                <button
-                  onClick={() => setIsEditingToast(false)}
-                  className="flex-1 py-2 px-3 bg-slate-900 hover:bg-slate-850 text-slate-400 font-bold text-xs rounded-xl border border-slate-800 transition-all cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleApproveAlertFromToast}
-                  className="flex-1 py-2 px-3 bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs rounded-xl shadow-lg shadow-emerald-500/10 transition-all cursor-pointer flex items-center justify-center gap-1.5"
-                >
-                  <Check className="h-4 w-4" />
-                  Save & Settle
-                </button>
-              </div>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 }

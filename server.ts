@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-
+import { randomUUID } from 'crypto';
 import * as dotenv from 'dotenv';
 import fs from 'fs';
 
@@ -18,9 +18,9 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { db } from './src/db/index.ts';
+import { db as postgresDB } from './src/db/index.ts';
 import * as schema from './src/db/schema.ts';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { 
   User, 
   Transaction, 
@@ -41,7 +41,11 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 // Secret for JWT
-const JWT_SECRET = process.env.JWT_SECRET || 'vyora-super-secret-key';
+if (!process.env.JWT_SECRET) {
+  throw new Error("JWT_SECRET is missing in .env");
+}
+
+const JWT_SECRET = process.env.JWT_SECRET;
 
 // Initialize Gemini Client
 const ai = new GoogleGenAI({
@@ -53,231 +57,46 @@ const ai = new GoogleGenAI({
   }
 });
 
-const DB_FILE = path.join(process.cwd(), 'vyora.db');
-
-interface DBStructure {
-  users: Record<string, User & { passwordHash: string }>;
-  transactions: Record<string, Transaction>;
-  budgets: Record<string, Budget>;
-  goals: Record<string, SavingsGoal>;
-  categories: Record<string, CustomCategory>;
-  reminders: Record<string, Reminder>;
-  achievements: Record<string, Achievement[]>;
-  challenges: Challenge[];
-  notifications: Record<string, any>;
-}
-
-const DEFAULT_DB: DBStructure = {
-  users: {},
-  transactions: {},
-  budgets: {},
-  goals: {},
-  categories: {},
-  reminders: {},
-  achievements: {},
-  notifications: {},
-  challenges: [
-    {
-      id: 'c1',
-      title: 'Frugal Feaster',
-      description: 'Spend less than ₹5,000 on Food this month.',
-      rewardPoints: 100,
-      targetValue: 5000,
-      currentValue: 0,
-      isCompleted: false,
-      type: 'expense_cap'
-    },
-    {
-      id: 'c2',
-      title: 'Savings Sprint',
-      description: 'Add ₹10,000 to any Savings Goal.',
-      rewardPoints: 150,
-      targetValue: 10000,
-      currentValue: 0,
-      isCompleted: false,
-      type: 'savings_add'
-    },
-    {
-      id: 'c3',
-      title: 'No Spend Days',
-      description: 'Keep your miscellaneous and entertainment expenses under ₹1,500.',
-      rewardPoints: 80,
-      targetValue: 1500,
-      currentValue: 0,
-      isCompleted: false,
-      type: 'expense_cap'
-    }
-  ]
-};
-
-// Database Read/Write Functions
-function loadDB(): DBStructure {
-  try {
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      // Ensure essential arrays/objects exist
-      return {
-        ...DEFAULT_DB,
-        ...parsed,
-        users: parsed.users || {},
-        transactions: parsed.transactions || {},
-        budgets: parsed.budgets || {},
-        goals: parsed.goals || {},
-        categories: parsed.categories || {},
-        reminders: parsed.reminders || {},
-        achievements: parsed.achievements || {},
-        notifications: parsed.notifications || {},
-        challenges: parsed.challenges || DEFAULT_DB.challenges,
-      };
-    }
-  } catch (err) {
-    console.error('Error loading database, resetting...', err);
-  }
-  return DEFAULT_DB;
-}
-
-function saveDB(dbData: DBStructure) {
-  try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(dbData, null, 2), 'utf-8');
-    syncToPostgreSQL(dbData).catch(err => console.error('PostgreSQL sync error:', err));
-  } catch (err) {
-    console.error('Failed to save database file', err);
-  }
-}
-
-async function syncToPostgreSQL(dbData: DBStructure) {
-  try {
-    
-    if (!process.env.DATABASE_URL) return;
-    if (dbData.users) {
-      for (const u of Object.values(dbData.users)) {
-        if (!u || !u.id) continue;
-        await db.insert(schema.users).values({
-          id: u.id,
-          email: u.email,
-          name: u.name,
-          securityQuestion: u.securityQuestion || null,
-          securityAnswer: u.securityAnswer || null,
-          passwordHash: u.passwordHash || null,
-          theme: u.theme || 'light',
-          financialScore: u.financialScore || 65,
-        }).onConflictDoUpdate({
-          target: schema.users.id,
-          set: {
-            email: u.email,
-            name: u.name,
-            securityQuestion: u.securityQuestion || null,
-            securityAnswer: u.securityAnswer || null,
-            passwordHash: u.passwordHash || null,
-            theme: u.theme || 'light',
-            financialScore: u.financialScore || 65,
-          }
-        });
-      }
-    }
-
-    if (dbData.transactions) {
-      for (const t of Object.values(dbData.transactions)) {
-        if (!t || !t.id || !t.userId) continue;
-        await db.insert(schema.transactions).values({
-          id: t.id,
-          userId: t.userId,
-          amount: Number(t.amount || 0),
-          type: t.type || 'expense',
-          category: t.category || 'Other',
-          description: t.description || '',
-          paymentMethod: t.paymentMethod || 'UPI',
-          date: t.date || new Date().toISOString().split('T')[0],
-          notes: t.notes || null,
-          isRecurring: Boolean(t.isRecurring),
-          recurrenceInterval: t.recurrenceInterval || 'none',
-          upiRef: t.upiRef || null,
-          isOffline: Boolean(t.isOffline),
-          syncStatus: t.syncStatus || 'synced',
-        }).onConflictDoUpdate({
-          target: schema.transactions.id,
-          set: {
-            amount: Number(t.amount || 0),
-            type: t.type || 'expense',
-            category: t.category || 'Other',
-            description: t.description || '',
-            paymentMethod: t.paymentMethod || 'UPI',
-            date: t.date || new Date().toISOString().split('T')[0],
-            notes: t.notes || null,
-            isRecurring: Boolean(t.isRecurring),
-            recurrenceInterval: t.recurrenceInterval || 'none',
-            upiRef: t.upiRef || null,
-            isOffline: Boolean(t.isOffline),
-            syncStatus: t.syncStatus || 'synced',
-          }
-        });
-      }
-    }
-
-    if (dbData.categories) {
-      for (const c of Object.values(dbData.categories)) {
-        if (!c || !c.id) continue;
-        await db.insert(schema.categories).values({
-          id: c.id,
-          userId: c.userId || null,
-          name: c.name,
-          type: c.type || 'expense',
-          icon: c.icon || 'Tag',
-          color: c.color || '#3B82F6',
-        }).onConflictDoUpdate({
-          target: schema.categories.id,
-          set: {
-            name: c.name,
-            type: c.type || 'expense',
-            icon: c.icon || 'Tag',
-            color: c.color || '#3B82F6',
-          }
-        });
-      }
-    }
-  } catch (err) {
-    console.error('PostgreSQL background sync warning:', err);
-  }
-}
-
-// Ensure database file is initialized on load
-const currentDB = loadDB();
-saveDB(currentDB);
-
 // Middleware to Authenticate JWT
-function authenticateToken(req: Request & { userId?: string }, res: Response, next: () => void) {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
+async function authenticateToken(
+  req: Request & { userId?: string },
+  res: Response,
+  next: () => void
+) {
+  const authHeader = req.headers["authorization"];
+  const token = authHeader && authHeader.split(" ")[1];
 
   if (!token) {
-    res.status(401).json({ error: 'Access token missing' });
+    res.status(401).json({ error: "Access token missing" });
     return;
   }
 
-  jwt.verify(token, JWT_SECRET, (err, decoded) => {
-    if (err) {
-      res.status(403).json({ error: 'Invalid or expired token' });
-      return;
-    }
-    const userId = (decoded as { userId: string }).userId;
-    const db = loadDB();
-    if (!db.users[userId]) {
-      res.status(401).json({ error: 'User not found' });
-      return;
-    }
-    req.userId = userId;
-    next();
-  });
-}
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET) as { userId: string };
 
+    const users = await postgresDB
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.id, decoded.userId));
+
+    if (users.length === 0) {
+      res.status(401).json({ error: "User not found" });
+      return;
+    }
+
+    req.userId = decoded.userId;
+    next();
+
+  } catch (err) {
+    res.status(403).json({ error: "Invalid or expired token" });
+  }
+}
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
-
   // ==========================================
   // AUTHENTICATION ENDPOINTS
   // ==========================================
@@ -290,11 +109,16 @@ async function startServer() {
       return;
     }
 
-    const db = loadDB();
+    
     const normalizedEmail = email.toLowerCase().trim();
 
     // Check if user already exists
-    const existingUser = Object.values(db.users).find(u => u.email === normalizedEmail);
+    const existingUsers = await postgresDB
+  .select()
+  .from(schema.users)
+  .where(eq(schema.users.email, normalizedEmail));
+
+const existingUser = existingUsers[0];
     if (existingUser) {
       res.status(400).json({ error: 'User with this email already exists' });
       return;
@@ -302,7 +126,7 @@ async function startServer() {
 
     try {
       const passwordHash = await bcrypt.hash(password, 10);
-      const userId = 'usr_' + Math.random().toString(36).substr(2, 9);
+      const userId = `usr_${randomUUID()}`;
 
       const newUser: User = {
         id: userId,
@@ -313,28 +137,23 @@ async function startServer() {
         theme: 'light',
         financialScore: 65, // Standard starting credit/financial score
       };
-
-      db.users[userId] = { ...newUser, passwordHash };
-      
-      // Initialize empty records for achievements
-      db.achievements[userId] = [
-        {
-          id: 'ach_1',
-          userId,
-          title: 'Welcome to Vyora',
-          description: 'Registered your brand new Vyora account.',
-          icon: 'UserPlus',
-          dateEarned: new Date().toISOString().split('T')[0]
-        }
-      ];
-
-      saveDB(db);
+await postgresDB.insert(schema.users).values({
+  id: userId,
+  email: normalizedEmail,
+  name,
+  securityQuestion,
+  securityAnswer: securityAnswer.toLowerCase().trim(),
+  passwordHash,
+  theme: 'light',
+  financialScore: 65,
+}).onConflictDoNothing();
 
       const token = jwt.sign({ userId }, JWT_SECRET, { expiresIn: '7d' });
       res.status(201).json({ token, user: newUser });
     } catch (err) {
-      res.status(500).json({ error: 'Failed to register user' });
-    }
+  console.error("REGISTER ERROR:", err);
+  res.status(500).json({ error: 'Failed to register user' });
+}
   });
 
   app.post('/api/auth/login', async (req, res) => {
@@ -345,9 +164,15 @@ async function startServer() {
       return;
     }
 
-    const db = loadDB();
+    
     const normalizedEmail = email.toLowerCase().trim();
-    const user = Object.values(db.users).find(u => u.email === normalizedEmail);
+
+const result = await postgresDB
+  .select()
+  .from(schema.users)
+  .where(eq(schema.users.email, normalizedEmail));
+
+const user = result[0];
 
     if (!user) {
       res.status(401).json({ error: 'Invalid email or password' });
@@ -355,7 +180,12 @@ async function startServer() {
     }
 
     try {
-      const validPassword = await bcrypt.compare(password, user.passwordHash);
+      if (!user.passwordHash) {
+  res.status(401).json({ error: "Invalid email or password" });
+  return;
+}
+
+const validPassword = await bcrypt.compare(password, user.passwordHash);
       if (!validPassword) {
         res.status(401).json({ error: 'Invalid email or password' });
         return;
@@ -380,61 +210,41 @@ async function startServer() {
       return;
     }
 
-    const db = loadDB();
     const normalizedEmail = email.toLowerCase().trim();
-    const userKey = Object.keys(db.users).find(k => db.users[k].email === normalizedEmail);
+    
+   const users = await postgresDB
+  .select()
+  .from(schema.users)
+  .where(eq(schema.users.email, normalizedEmail));
 
-    if (!userKey) {
-      res.status(404).json({ error: 'No user found with this email' });
-      return;
-    }
+const user = users[0];
 
-    const user = db.users[userKey];
-    if (user.securityAnswer !== securityAnswer.toLowerCase().trim()) {
-      res.status(400).json({ error: 'Incorrect answer to the security question' });
-      return;
-    }
+if (!user) {
+  res.status(404).json({ error: 'No user found with this email' });
+  return;
+}
 
-    try {
-      const passwordHash = await bcrypt.hash(newPassword, 10);
-      db.users[userKey].passwordHash = passwordHash;
-      saveDB(db);
-      res.json({ message: 'Password has been updated successfully' });
-    } catch (err) {
-      res.status(500).json({ error: 'Failed to reset password' });
-    }
-  });
+if (user.securityAnswer !== securityAnswer.toLowerCase().trim()) {
+  res.status(400).json({ error: 'Incorrect answer to the security question' });
+  return;
+}
 
-  app.post('/api/auth/change-password', authenticateToken, async (req: Request & { userId?: string }, res) => {
-    const { currentPassword, newPassword } = req.body;
-    const userId = req.userId!;
+try {
+  const passwordHash = await bcrypt.hash(newPassword, 10);
 
-    if (!currentPassword || !newPassword) {
-      res.status(400).json({ error: 'Current password and new password are required' });
-      return;
-    }
+  await postgresDB
+    .update(schema.users)
+    .set({
+      passwordHash
+    })
+    .where(eq(schema.users.id, user.id));
 
-    const db = loadDB();
-    const user = db.users[userId];
+  res.json({ message: 'Password has been updated successfully' });
 
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-
-    try {
-      const valid = await bcrypt.compare(currentPassword, user.passwordHash);
-      if (!valid) {
-        res.status(400).json({ error: 'Incorrect current password' });
-        return;
-      }
-
-      user.passwordHash = await bcrypt.hash(newPassword, 10);
-      saveDB(db);
-      res.json({ message: 'Password changed successfully' });
-    } catch (err) {
-      res.status(500).json({ error: 'Failed to update password' });
-    }
+} catch (err) {
+  res.status(500).json({ error: 'Failed to reset password' });
+}
+      
   });
 
   // ==========================================
@@ -443,14 +253,14 @@ async function startServer() {
 
   app.get('/api/auth/google/url', (req, res) => {
     const client_id = process.env.GOOGLE_CLIENT_ID;
-    console.log("GOOGLE_CLIENT_ID:", process.env.GOOGLE_CLIENT_ID);
+    
     const reqRedirectUri = req.query.redirect_uri as string;
 
     const host = req.headers.host || 'localhost:3000';
     const protocol = req.secure || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
     const appUrl = process.env.APP_URL || `${protocol}://${host}`;
     const redirectUri = reqRedirectUri || `${appUrl}/api/auth/google/callback`;
-    console.log("GOOGLE_CLIENT_ID:", process.env.GOOGLE_CLIENT_ID);
+    
     if (!client_id) {
       // No Google Client ID set - return isSandbox: true
       res.json({ isSandbox: true });
@@ -469,50 +279,67 @@ async function startServer() {
 
     res.json({ isSandbox: false, url: `https://accounts.google.com/o/oauth2/v2/auth?${params}` });
   });
+app.post('/api/auth/google/sandbox-direct', async (req, res) => {
+  const { email, name } = req.body;
 
-  app.post('/api/auth/google/sandbox-direct', (req, res) => {
-    const { email, name } = req.body;
-    
-    const userEmail = (email || 'user@example.com').toLowerCase().trim();
-    const userName = name || (userEmail === 'user@example.com' ? 'Demo User' : userEmail.split('@')[0]);
+  const userEmail = (email || 'user@example.com').toLowerCase().trim();
+  const userName = name || 
+    (userEmail === 'user@example.com' ? 'Demo User' : userEmail.split('@')[0]);
 
-    const db = loadDB();
-    let user = Object.values(db.users).find(u => u.email === userEmail);
+  // Check PostgreSQL first
+  const existingUsers = await postgresDB
+    .select()
+    .from(schema.users)
+    .where(eq(schema.users.email, userEmail));
 
-    if (!user) {
-      const userId = 'usr_' + Math.random().toString(36).substr(2, 9);
-      const newUser: User = {
-        id: userId,
-        email: userEmail,
-        name: userName,
-        securityQuestion: 'Google Account Sign In',
-        securityAnswer: 'oauth',
-        theme: 'light',
-        financialScore: 65,
-      };
-      db.users[userId] = { ...newUser, passwordHash: 'oauth_user' };
-      
-      db.achievements[userId] = [
-        {
-          id: 'ach_1',
-          userId,
-          title: 'Welcome to Vyora',
-          description: 'Registered your brand new Vyora account via Google.',
-          icon: 'UserPlus',
-          dateEarned: new Date().toISOString().split('T')[0]
-        }
-      ];
-      
-      saveDB(db);
-      user = db.users[userId];
-    }
+  let user = existingUsers[0];
 
-    const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: '7d' });
-    const { passwordHash, securityAnswer, ...userProfile } = user as any;
+  if (!user) {
 
-    res.json({ token, user: userProfile });
+    const userId = `usr_${randomUUID()}`;
+
+    await postgresDB.insert(schema.users).values({
+      id: userId,
+      email: userEmail,
+      name: userName,
+      securityQuestion: 'Google Account Sign In',
+      securityAnswer: 'oauth',
+      passwordHash: 'oauth_user',
+      theme: 'light',
+      financialScore: 65,
+    });
+
+    await postgresDB.insert(schema.achievements).values({
+      id: `ach_${randomUUID()}`,
+      userId,
+      title: 'Welcome to Vyora',
+      description: 'Registered your brand new Vyora account via Google.',
+      icon: 'UserPlus',
+      dateEarned: new Date().toISOString().split('T')[0]
+    });
+
+    const newUsers = await postgresDB
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.id, userId));
+
+    user = newUsers[0];
+  }
+
+
+  const token = jwt.sign(
+    { userId: user.id },
+    JWT_SECRET,
+    { expiresIn: '7d' }
+  );
+
+  const { passwordHash, securityAnswer, ...userProfile } = user as any;
+
+  res.json({
+    token,
+    user: userProfile
   });
-
+});
   app.get('/api/auth/google/callback', async (req, res) => {
     const { code } = req.query;
     
@@ -573,38 +400,46 @@ async function startServer() {
       const googleUser = await profileRes.json();
       const normalizedEmail = googleUser.email.toLowerCase().trim();
 
-      const db = loadDB();
-      let user = Object.values(db.users).find(u => u.email === normalizedEmail);
-      console.log("Google email:", normalizedEmail);
-      console.log("Matched user:", user);
+      const existingUsers = await postgresDB
+  .select()
+  .from(schema.users)
+  .where(eq(schema.users.email, normalizedEmail));
+
+let user = existingUsers[0];
+     
 
       if (!user) {
-        const userId = 'usr_' + Math.random().toString(36).substr(2, 9);
-        const newUser: User = {
-          id: userId,
-          email: normalizedEmail,
-          name: googleUser.name || googleUser.email.split('@')[0],
-          securityQuestion: 'Google Account Sign In',
-          securityAnswer: 'oauth',
-          theme: 'light',
-          financialScore: 65,
-        };
-        db.users[userId] = { ...newUser, passwordHash: 'oauth_user' };
-        
-        db.achievements[userId] = [
-          {
-            id: 'ach_1',
-            userId,
-            title: 'Welcome to Vyora',
-            description: 'Registered your brand new Vyora account via Google.',
-            icon: 'UserPlus',
-            dateEarned: new Date().toISOString().split('T')[0]
-          }
-        ];
-        
-        saveDB(db);
-        user = db.users[userId];
-      }
+
+  const userId = `usr_${randomUUID()}`;
+
+  await postgresDB.insert(schema.users).values({
+    id: userId,
+    email: normalizedEmail,
+    name: googleUser.name || googleUser.email.split('@')[0],
+    securityQuestion: 'Google Account Sign In',
+    securityAnswer: 'oauth',
+    passwordHash: 'oauth_user',
+    theme: 'light',
+    financialScore: 65,
+  });
+
+  await postgresDB.insert(schema.achievements).values({
+    id: `ach_${randomUUID()}`,
+    userId,
+    title: 'Welcome to Vyora',
+    description: 'Registered your brand new Vyora account via Google.',
+    icon: 'UserPlus',
+    dateEarned: new Date().toISOString().split('T')[0]
+  });
+
+
+  const newUsers = await postgresDB
+    .select()
+    .from(schema.users)
+    .where(eq(schema.users.id, userId));
+
+  user = newUsers[0];
+}
 
       const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: '7d' });
       const { passwordHash, securityAnswer, ...userProfile } = user as any;
@@ -741,7 +576,7 @@ async function startServer() {
     `);
   });
 
-  app.post('/api/auth/google/sandbox-callback', (req, res) => {
+  app.post('/api/auth/google/sandbox-callback', async (req, res) => {
     const { email, name } = req.body;
     
     if (!email || !name) {
@@ -750,37 +585,44 @@ async function startServer() {
     }
 
     const normalizedEmail = email.toLowerCase().trim();
-    const db = loadDB();
-    let user = Object.values(db.users).find(u => u.email === normalizedEmail);
+    const existingUsers = await postgresDB
+  .select()
+  .from(schema.users)
+  .where(eq(schema.users.email, normalizedEmail));
+
+let user = existingUsers[0];
 
     if (!user) {
-      const userId = 'usr_' + Math.random().toString(36).substr(2, 9);
-      const newUser: User = {
-        id: userId,
-        email: normalizedEmail,
-        name: name,
-        securityQuestion: 'Google Account Sign In (Sandbox)',
-        securityAnswer: 'oauth',
-        theme: 'light',
-        financialScore: 65,
-      };
-      db.users[userId] = { ...newUser, passwordHash: 'oauth_user' };
-      
-      db.achievements[userId] = [
-        {
-          id: 'ach_1',
-          userId,
-          title: 'Welcome to Vyora',
-          description: 'Registered your brand new Vyora account via Google.',
-          icon: 'UserPlus',
-          dateEarned: new Date().toISOString().split('T')[0]
-        }
-      ];
-      
-      saveDB(db);
-      user = db.users[userId];
-    }
+     
+      const userId = 'usr_' + randomUUID();
 
+await postgresDB.insert(schema.users).values({
+  id: userId,
+  email: normalizedEmail,
+  name: name,
+  securityQuestion: 'Google Account Sign In (Sandbox)',
+  securityAnswer: 'oauth',
+  passwordHash: 'oauth_user',
+  theme: 'light',
+  financialScore: 65,
+});
+
+await postgresDB.insert(schema.achievements).values({
+  id: `ach_${randomUUID()}`,
+  userId,
+  title: 'Welcome to Vyora',
+  description: 'Registered your brand new Vyora account via Google.',
+  icon: 'UserPlus',
+  dateEarned: new Date().toISOString().split('T')[0]
+});
+
+const newUsers = await postgresDB
+  .select()
+  .from(schema.users)
+  .where(eq(schema.users.id, userId));
+
+user = newUsers[0];
+    }
     const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: '7d' });
     const { passwordHash, securityAnswer, ...userProfile } = user as any;
 
@@ -805,202 +647,252 @@ async function startServer() {
     `);
   });
 
-  app.get('/api/auth/profile', authenticateToken, (req: Request & { userId?: string }, res) => {
-    const userId = req.userId!;
-    const db = loadDB();
-    const user = db.users[userId];
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-    const { passwordHash, securityAnswer, ...userProfile } = user as any;
-    res.json(userProfile);
-  });
+ app.get('/api/auth/profile', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  const userId = req.userId!;
+
+  const users = await postgresDB
+    .select()
+    .from(schema.users)
+    .where(eq(schema.users.id, userId));
+
+  const user = users[0];
+
+  if (!user) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
+
+  const { passwordHash, securityAnswer, ...userProfile } = user as any;
+
+  res.json(userProfile);
+});
 
   app.post('/api/auth/profile/update', authenticateToken, async (req: Request & { userId?: string }, res) => {
-    const { name, theme, wealth, monthlySavingsHistory } = req.body;
+    const { name, theme } = req.body;
     const userId = req.userId!;
+const users = await postgresDB
+  .select()
+  .from(schema.users)
+  .where(eq(schema.users.id, userId));
 
-    const db = loadDB();
-    const user = db.users[userId];
+const user = users[0];
 
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
+if (!user) {
+  res.status(404).json({ error: 'User not found' });
+  return;
+}
+    
+const updatedUser = await postgresDB
+  .update(schema.users)
+  .set({
+    ...(name !== undefined && { name }),
+    ...(theme !== undefined && { theme }),
+  })
+  .where(eq(schema.users.id, userId))
+  .returning();
 
-    if (name !== undefined) user.name = name;
-    if (theme !== undefined) user.theme = theme;
-    if (wealth !== undefined) user.wealth = wealth;
-    if (monthlySavingsHistory !== undefined) user.monthlySavingsHistory = monthlySavingsHistory;
 
-    saveDB(db);
+const { passwordHash, securityAnswer, ...userProfile } = updatedUser[0] as any;
 
-    const { passwordHash, securityAnswer, ...userProfile } = user as any;
-    res.json({ message: 'Profile updated', user: userProfile });
+res.json({
+  message: 'Profile updated',
+  user: userProfile
+});
+});
+ app.post('/api/auth/profile/delete', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  const userId = req.userId!;
+
+  const users = await postgresDB
+    .select()
+    .from(schema.users)
+    .where(eq(schema.users.id, userId));
+
+  const user = users[0];
+
+  if (!user) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
+
+  // Delete related records
+  await postgresDB
+    .delete(schema.transactions)
+    .where(eq(schema.transactions.userId, userId));
+
+  await postgresDB
+    .delete(schema.budgets)
+    .where(eq(schema.budgets.userId, userId));
+
+  await postgresDB
+    .delete(schema.goals)
+    .where(eq(schema.goals.userId, userId));
+
+  await postgresDB
+    .delete(schema.categories)
+    .where(eq(schema.categories.userId, userId));
+
+  await postgresDB
+    .delete(schema.reminders)
+    .where(eq(schema.reminders.userId, userId));
+
+  await postgresDB
+    .delete(schema.achievements)
+    .where(eq(schema.achievements.userId, userId));
+
+  // Delete user
+  await postgresDB
+    .delete(schema.users)
+    .where(eq(schema.users.id, userId));
+
+  res.json({
+    message: 'Account and all related data deleted permanently'
   });
-
-  app.post('/api/auth/profile/delete', authenticateToken, async (req: Request & { userId?: string }, res) => {
-    const userId = req.userId!;
-    const db = loadDB();
-
-    if (!db.users[userId]) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-
-    // Delete user profile and all their related data Cascade
-    delete db.users[userId];
-
-    const deleteUserRelated = <T extends { userId: string }>(recordMap: Record<string, T>) => {
-      Object.keys(recordMap).forEach(key => {
-        if (recordMap[key].userId === userId) {
-          delete recordMap[key];
-        }
-      });
-    };
-
-    deleteUserRelated(db.transactions);
-    deleteUserRelated(db.budgets);
-    deleteUserRelated(db.goals);
-    deleteUserRelated(db.categories);
-    deleteUserRelated(db.reminders);
-    delete db.achievements[userId];
-
-    saveDB(db);
-    res.json({ message: 'Account and all related records deleted permanently' });
-  });
-
+});
   // ==========================================
   // TRANSACTIONS ENDPOINTS
   // ==========================================
-
-app.get('/api/transactions', authenticateToken, (req: Request & { userId?: string }, res) => {
+  app.get('/api/transactions', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const db = loadDB();
 
-    const userTx = Object.values(db.transactions).filter(tx => tx.userId === userId);
-    res.json(userTx);
+    const transactions = await postgresDB
+      .select()
+      .from(schema.transactions)
+      .where(eq(schema.transactions.userId, userId));
+
+    res.json(transactions);
+
+  } catch (err) {
+    console.error("GET TRANSACTIONS ERROR:", err);
+    res.status(500).json({
+      error: "Failed to fetch transactions"
+    });
+  }
 });
-
-  app.post('/api/transactions', authenticateToken, (req: Request & { userId?: string }, res) => {
+app.post('/api/transactions', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const { amount, type, category, description, paymentMethod, date, notes, isRecurring, recurrenceInterval, upiRef, isOffline, syncStatus } = req.body;
 
-    if (!amount || !type || !category || !date) {
-      res.status(400).json({ error: 'Amount, type, category, and date are required' });
-      return;
-    }
-
-    const db = loadDB();
-
-    // Prevent duplicates using transaction UPI reference number
-    if (upiRef) {
-      const isDuplicate = Object.values(db.transactions).some(
-        tx => tx.userId === userId && tx.upiRef === upiRef
-      );
-      if (isDuplicate) {
-        res.status(409).json({ error: 'Duplicate transaction detected: A ledger item with this UPI Ref / reference ID has already been recorded.' });
-        return;
-      }
-    }
-
-    const txId = 'tx_' + Math.random().toString(36).substr(2, 9);
-    const nowIso = new Date().toISOString();
-
-    const newTx: Transaction = {
-      id: txId,
-      userId,
-      amount: Number(amount),
+    const {
+      amount,
       type,
       category,
-      description: description || '',
-      paymentMethod: paymentMethod || 'UPI',
+      description,
+      paymentMethod,
       date,
-      notes: notes || '',
-      isRecurring: !!isRecurring,
-      recurrenceInterval: recurrenceInterval || 'none',
-      upiRef: upiRef || '',
-      isOffline: !!isOffline,
-      syncStatus: syncStatus || 'synced',
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      notes,
+      isRecurring,
+      recurrenceInterval,
+      upiRef,
+      isOffline,
+      syncStatus
+    } = req.body;
+
+    if (!amount || !type || !category || !date) {
+      res.status(400).json({
+        error: 'Amount, type, category, and date are required'
+      });
+      return;
+    }
+
+    const transactionId = `tx_${randomUUID()}`;
+
+    const newTransaction = {
+      id: transactionId,
+      userId,
+      amount,
+      type,
+      category,
+      description,
+      paymentMethod,
+      date,
+      notes,
+      isRecurring,
+      recurrenceInterval,
+      upiRef,
+      isOffline,
+      syncStatus
     };
 
-    db.transactions[txId] = newTx;
+    await postgresDB
+      .insert(schema.transactions)
+      .values(newTransaction);
 
-    // Recalculate achievement check
-    const userTxs = Object.values(db.transactions).filter(tx => tx.userId === userId);
-    if (userTxs.length === 1) {
-      // First Transaction Achievement
-      const achs = db.achievements[userId] || [];
-      if (!achs.some(a => a.id === 'ach_first_tx')) {
-        db.achievements[userId] = [
-          ...achs,
-          {
-            id: 'ach_first_tx',
-            userId,
-            title: 'First Ledger Post',
-            description: 'Logged your very first income or expense!',
-            icon: 'Activity',
-            dateEarned: new Date().toISOString().split('T')[0]
-          }
-        ];
-      }
-    }
+    res.status(201).json(newTransaction);
 
-    // Achievements for spending control or scoring can be updated
-    const scoreVal = Math.min(850, Math.max(300, 650 + (userTxs.length * 5) - (userTxs.filter(t => t.type === 'expense').length * 2)));
-    if (db.users[userId]) {
-      db.users[userId].financialScore = Math.round(scoreVal);
-    }
+  } catch(err) {
+    console.error("CREATE TRANSACTION ERROR:", err);
+    res.status(500).json({
+      error:"Failed to create transaction"
+    });
+  }
+});
 
-    saveDB(db);
-    res.status(201).json(newTx);
-  });
+  app.put('/api/transactions/:id', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  const { id } = req.params;
+  const userId = req.userId!;
 
-  app.put('/api/transactions/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
-    const { id } = req.params;
-    const userId = req.userId!;
-    const { amount, type, category, description, paymentMethod, date, notes, isRecurring, recurrenceInterval } = req.body;
+  const {
+    amount,
+    type,
+    category,
+    description,
+    paymentMethod,
+    date,
+    notes,
+    isRecurring,
+    recurrenceInterval
+  } = req.body;
 
-    const db = loadDB();
-    const tx = db.transactions[id];
+  try {
+    const existing = await postgresDB
+      .select()
+      .from(schema.transactions)
+      .where(eq(schema.transactions.id, id));
 
-    if (!tx || tx.userId !== userId) {
+    if (existing.length === 0 || existing[0].userId !== userId) {
       res.status(404).json({ error: 'Transaction not found' });
       return;
     }
 
-    if (amount !== undefined) tx.amount = Number(amount);
-    if (type !== undefined) tx.type = type;
-    if (category !== undefined) tx.category = category;
-    if (description !== undefined) tx.description = description;
-    if (paymentMethod !== undefined) tx.paymentMethod = paymentMethod;
-    if (date !== undefined) tx.date = date;
-    if (notes !== undefined) tx.notes = notes;
-    if (isRecurring !== undefined) tx.isRecurring = !!isRecurring;
-    if (recurrenceInterval !== undefined) tx.recurrenceInterval = recurrenceInterval;
-    tx.updatedAt = new Date().toISOString();
+    await postgresDB
+      .update(schema.transactions)
+      .set({
+        amount: amount !== undefined ? Number(amount) : existing[0].amount,
+        type: type ?? existing[0].type,
+        category: category ?? existing[0].category,
+        description: description ?? existing[0].description,
+        paymentMethod: paymentMethod ?? existing[0].paymentMethod,
+        date: date ?? existing[0].date,
+        notes: notes ?? existing[0].notes,
+        isRecurring: isRecurring ?? existing[0].isRecurring,
+        recurrenceInterval: recurrenceInterval ?? existing[0].recurrenceInterval,
+      })
+      .where(eq(schema.transactions.id, id));
 
-    saveDB(db);
-    res.json(tx);
-  });
+    res.json({ message: "Transaction updated successfully" });
 
-  app.delete('/api/transactions/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
+  } catch (err) {
+    console.error("UPDATE TRANSACTION ERROR:", err);
+    res.status(500).json({ error: "Failed to update transaction" });
+  }
+});
+
+  app.delete('/api/transactions/:id', authenticateToken, async (req: Request & { userId?: string }, res) => {
     const { id } = req.params;
     const userId = req.userId!;
+    const existing = await postgresDB
+  .select()
+  .from(schema.transactions)
+  .where(eq(schema.transactions.id, id));
 
-    const db = loadDB();
-    const tx = db.transactions[id];
-
-    if (!tx || tx.userId !== userId) {
-      res.status(404).json({ error: 'Transaction not found' });
-      return;
-    }
-
-    delete db.transactions[id];
-    saveDB(db);
+if (existing.length === 0 || existing[0].userId !== userId) {
+  res.status(404).json({ error: 'Transaction not found' });
+  return;
+}
+await postgresDB
+  .delete(schema.transactions)
+  .where(eq(schema.transactions.id, id));
     res.json({ message: 'Transaction deleted successfully' });
   });
 
@@ -1008,15 +900,24 @@ app.get('/api/transactions', authenticateToken, (req: Request & { userId?: strin
   // BUDGETS ENDPOINTS
   // ==========================================
 
-  app.get('/api/budgets', authenticateToken, (req: Request & { userId?: string }, res) => {
+  app.get('/api/budgets', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const db = loadDB();
 
-    const userBudgets = Object.values(db.budgets).filter(b => b.userId === userId);
-    res.json(userBudgets);
-  });
+    const budgets = await postgresDB
+      .select()
+      .from(schema.budgets)
+      .where(eq(schema.budgets.userId, userId));
 
-  app.post('/api/budgets', authenticateToken, (req: Request & { userId?: string }, res) => {
+    res.json(budgets);
+
+  } catch (err) {
+    console.error("GET BUDGETS ERROR:", err);
+    res.status(500).json({ error: "Failed to fetch budgets" });
+  }
+});
+app.post('/api/budgets', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
     const { category, amount, month } = req.body;
 
@@ -1025,20 +926,35 @@ app.get('/api/transactions', authenticateToken, (req: Request & { userId?: strin
       return;
     }
 
-    const db = loadDB();
-    const existingIndex = Object.values(db.budgets).findIndex(b => b.userId === userId && b.category === category && b.month === month);
+    // Check if budget already exists
+    const existing = await postgresDB
+      .select()
+      .from(schema.budgets)
+      .where(eq(schema.budgets.userId, userId));
 
-    if (existingIndex !== -1) {
-      // Update existing budget
-      const bud = Object.values(db.budgets)[existingIndex];
-      bud.amount = Number(amount);
-      saveDB(db);
-      res.json(bud);
+    const existingBudget = existing.find(
+      b => b.category === category && b.month === month
+    );
+
+    if (existingBudget) {
+      await postgresDB
+        .update(schema.budgets)
+        .set({
+          amount: Number(amount)
+        })
+        .where(eq(schema.budgets.id, existingBudget.id));
+
+      res.json({
+        ...existingBudget,
+        amount: Number(amount)
+      });
+
       return;
     }
 
-    const budId = 'bud_' + Math.random().toString(36).substr(2, 9);
-    const newBudget: Budget = {
+    const budId = `bud_${randomUUID()}`;
+
+    const newBudget = {
       id: budId,
       userId,
       category,
@@ -1046,123 +962,178 @@ app.get('/api/transactions', authenticateToken, (req: Request & { userId?: strin
       month
     };
 
-    db.budgets[budId] = newBudget;
+    await postgresDB
+      .insert(schema.budgets)
+      .values(newBudget);
 
-    // Check achievement
-    const achs = db.achievements[userId] || [];
-    if (!achs.some(a => a.id === 'ach_first_budget')) {
-      db.achievements[userId] = [
-        ...achs,
-        {
-          id: 'ach_first_budget',
-          userId,
-          title: 'Budget Blueprints',
-          description: 'Constructed your very first spending category budget cap.',
-          icon: 'TrendingDown',
-          dateEarned: new Date().toISOString().split('T')[0]
-        }
-      ];
-    }
-
-    saveDB(db);
     res.status(201).json(newBudget);
-  });
 
-  app.put('/api/budgets/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
+  } catch (err) {
+    console.error("CREATE BUDGET ERROR:", err);
+    res.status(500).json({
+      error: "Failed to create budget"
+    });
+  }
+});
+  app.put('/api/budgets/:id', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const { id } = req.params;
     const userId = req.userId!;
     const { category, amount, month } = req.body;
 
-    const db = loadDB();
-    const budget = db.budgets[id];
+    const existing = await postgresDB
+      .select()
+      .from(schema.budgets)
+      .where(eq(schema.budgets.id, id));
 
-    if (!budget || budget.userId !== userId) {
+    if (existing.length === 0 || existing[0].userId !== userId) {
       res.status(404).json({ error: 'Budget not found' });
       return;
     }
 
-    if (category !== undefined) budget.category = category;
-    if (amount !== undefined) budget.amount = Number(amount);
-    if (month !== undefined) budget.month = month;
+    await postgresDB
+      .update(schema.budgets)
+      .set({
+        category: category ?? existing[0].category,
+        amount: amount !== undefined ? Number(amount) : existing[0].amount,
+        month: month ?? existing[0].month,
+      })
+      .where(eq(schema.budgets.id, id));
 
-    saveDB(db);
-    res.json(budget);
-  });
+    res.json({
+      ...existing[0],
+      category: category ?? existing[0].category,
+      amount: amount !== undefined ? Number(amount) : existing[0].amount,
+      month: month ?? existing[0].month,
+    });
 
-  app.delete('/api/budgets/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
+  } catch (err) {
+    console.error("UPDATE BUDGET ERROR:", err);
+    res.status(500).json({ error: "Failed to update budget" });
+  }
+});
+
+  app.delete('/api/budgets/:id', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const { id } = req.params;
     const userId = req.userId!;
 
-    const db = loadDB();
-    const budget = db.budgets[id];
+    const existing = await postgresDB
+      .select()
+      .from(schema.budgets)
+      .where(eq(schema.budgets.id, id));
 
-    if (!budget || budget.userId !== userId) {
+    if (existing.length === 0 || existing[0].userId !== userId) {
       res.status(404).json({ error: 'Budget not found' });
       return;
     }
 
-    delete db.budgets[id];
-    saveDB(db);
+    await postgresDB
+      .delete(schema.budgets)
+      .where(eq(schema.budgets.id, id));
+
     res.json({ message: 'Budget deleted successfully' });
-  });
+
+  } catch (err) {
+    console.error("DELETE BUDGET ERROR:", err);
+    res.status(500).json({ error: "Failed to delete budget" });
+  }
+});
 
   // ==========================================
   // MONTHLY SAVINGS ENDPOINTS
   // ==========================================
 
-  app.get('/api/monthly-savings', authenticateToken, (req: Request & { userId?: string }, res) => {
+  app.get('/api/monthly-savings', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const db = loadDB();
-    const user = db.users[userId];
-    const history = user?.monthlySavingsHistory || [];
-    res.json(history);
-  });
+const history = await postgresDB
+  .select()
+  .from(schema.monthlySavings)
+  .where(eq(schema.monthlySavings.userId, userId));
 
-  app.post('/api/monthly-savings', authenticateToken, (req: Request & { userId?: string }, res) => {
+res.json(history);
+
+  } catch(err) {
+    console.error("GET MONTHLY SAVINGS ERROR:", err);
+    res.status(500).json({
+      error:"Failed to fetch savings history"
+    });
+  }
+});
+ app.post('/api/monthly-savings', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
+
     const userId = req.userId!;
     const { month, amount } = req.body;
 
+
     if (!month || amount === undefined) {
-      res.status(400).json({ error: 'Month and amount are required' });
+      res.status(400).json({
+        error:'Month and amount are required'
+      });
       return;
     }
+const existing = await postgresDB
+  .select()
+  .from(schema.monthlySavings)
+  .where(eq(schema.monthlySavings.userId, userId));
 
-    const db = loadDB();
-    const user = db.users[userId];
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
+const found = existing.find(h => h.month === month);
 
-    const history = user.monthlySavingsHistory || [];
-    const existingIndex = history.findIndex(h => h.month === month);
+if (found) {
+  await postgresDB
+    .update(schema.monthlySavings)
+    .set({
+      amount: Number(amount)
+    })
+    .where(eq(schema.monthlySavings.id, found.id));
+} else {
+  await postgresDB
+    .insert(schema.monthlySavings)
+    .values({
+      id: `ms_${randomUUID()}`,
+      userId,
+      month,
+      amount: Number(amount)
+    });
+}
 
-    if (existingIndex > -1) {
-      history[existingIndex] = { month, amount: Number(amount) };
-    } else {
-      history.push({ month, amount: Number(amount) });
-    }
+res.json({ success: true });
 
-    history.sort((a, b) => a.month.localeCompare(b.month));
-    user.monthlySavingsHistory = history;
 
-    saveDB(db);
-    res.json(history);
-  });
+  } catch(err){
 
+    console.error("SAVE MONTHLY SAVINGS ERROR:",err);
+
+    res.status(500).json({
+      error:"Failed to save savings history"
+    });
+
+  }
+});
   // ==========================================
   // SAVINGS GOALS ENDPOINTS
   // ==========================================
 
-  app.get('/api/goals', authenticateToken, (req: Request & { userId?: string }, res) => {
+  app.get('/api/goals', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const db = loadDB();
 
-    const userGoals = Object.values(db.goals).filter(g => g.userId === userId);
-    res.json(userGoals);
-  });
+    const goals = await postgresDB
+      .select()
+      .from(schema.goals)
+      .where(eq(schema.goals.userId, userId));
 
-  app.post('/api/goals', authenticateToken, (req: Request & { userId?: string }, res) => {
+    res.json(goals);
+
+  } catch (err) {
+    console.error("GET GOALS ERROR:", err);
+    res.status(500).json({ error: "Failed to fetch goals" });
+  }
+});
+app.post('/api/goals', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
     const { name, targetAmount, currentAmount } = req.body;
 
@@ -1171,108 +1142,52 @@ app.get('/api/transactions', authenticateToken, (req: Request & { userId?: strin
       return;
     }
 
-    const db = loadDB();
-    const goalId = 'goal_' + Math.random().toString(36).substr(2, 9);
+    const goalId = `goal_${randomUUID()}`;
 
-    const newGoal: SavingsGoal = {
+    const newGoal = {
       id: goalId,
       userId,
       name,
       targetAmount: Number(targetAmount),
       currentAmount: Number(currentAmount || 0),
-      dateCreated: new Date().toISOString().split('T')[0]
+      dateCreated: new Date().toISOString().split('T')[0],
     };
 
-    db.goals[goalId] = newGoal;
+    await postgresDB
+      .insert(schema.goals)
+      .values(newGoal);
 
-    const achs = db.achievements[userId] || [];
-    if (!achs.some(a => a.id === 'ach_first_goal')) {
-      db.achievements[userId] = [
-        ...achs,
-        {
-          id: 'ach_first_goal',
-          userId,
-          title: 'Future Dreamer',
-          description: 'Laid out a structured vision for a future purchase goal!',
-          icon: 'Target',
-          dateEarned: new Date().toISOString().split('T')[0]
-        }
-      ];
-    }
-
-    saveDB(db);
     res.status(201).json(newGoal);
-  });
 
-  app.put('/api/goals/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
-    const { id } = req.params;
-    const userId = req.userId!;
-    const { name, targetAmount, currentAmount } = req.body;
-
-    const db = loadDB();
-    const goal = db.goals[id];
-
-    if (!goal || goal.userId !== userId) {
-      res.status(404).json({ error: 'Savings goal not found' });
-      return;
-    }
-
-    if (name !== undefined) goal.name = name;
-    if (targetAmount !== undefined) goal.targetAmount = Number(targetAmount);
-    if (currentAmount !== undefined) goal.currentAmount = Number(currentAmount);
-
-    // Goal Completed Achievement Check
-    if (goal.currentAmount >= goal.targetAmount) {
-      const achs = db.achievements[userId] || [];
-      if (!achs.some(a => a.id === `ach_completed_${id}`)) {
-        db.achievements[userId] = [
-          ...achs,
-          {
-            id: `ach_completed_${id}`,
-            userId,
-            title: 'Goal Achiever',
-            description: `100% saved and finalized for the savings target: ${goal.name}!`,
-            icon: 'Award',
-            dateEarned: new Date().toISOString().split('T')[0]
-          }
-        ];
-      }
-    }
-
-    saveDB(db);
-    res.json(goal);
-  });
-
-  app.delete('/api/goals/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
-    const { id } = req.params;
-    const userId = req.userId!;
-
-    const db = loadDB();
-    const goal = db.goals[id];
-
-    if (!goal || goal.userId !== userId) {
-      res.status(404).json({ error: 'Savings goal not found' });
-      return;
-    }
-
-    delete db.goals[id];
-    saveDB(db);
-    res.json({ message: 'Goal deleted successfully' });
-  });
+  } catch (err) {
+    console.error("CREATE GOAL ERROR:", err);
+    res.status(500).json({ error: "Failed to create goal" });
+  }
+});
+ 
 
   // ==========================================
   // CUSTOM CATEGORIES ENDPOINTS
   // ==========================================
 
-  app.get('/api/categories', authenticateToken, (req: Request & { userId?: string }, res) => {
+  app.get('/api/categories', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const db = loadDB();
 
-    const userCategories = Object.values(db.categories).filter(c => c.userId === userId);
-    res.json(userCategories);
-  });
+    const categories = await postgresDB
+      .select()
+      .from(schema.categories)
+      .where(eq(schema.categories.userId, userId));
 
-  app.post('/api/categories', authenticateToken, (req: Request & { userId?: string }, res) => {
+    res.json(categories);
+
+  } catch (err) {
+    console.error("GET CATEGORIES ERROR:", err);
+    res.status(500).json({ error: "Failed to fetch categories" });
+  }
+});
+app.post('/api/categories', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
     const { name, type, icon, color } = req.body;
 
@@ -1281,217 +1196,298 @@ app.get('/api/transactions', authenticateToken, (req: Request & { userId?: strin
       return;
     }
 
-    const db = loadDB();
-    const catId = 'cat_' + Math.random().toString(36).substr(2, 9);
+    const catId = `cat_${randomUUID()}`;
 
-    const newCategory: CustomCategory = {
+    const newCategory = {
       id: catId,
       userId,
       name,
-      type: type || 'expense',
+      type,
       icon: icon || 'Tag',
       color: color || '#3B82F6',
-      createdAt: new Date().toISOString()
     };
 
-    db.categories[catId] = newCategory;
-    saveDB(db);
+    await postgresDB
+      .insert(schema.categories)
+      .values(newCategory);
+
     res.status(201).json(newCategory);
-  });
 
-  app.put('/api/categories/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
+  } catch (err) {
+    console.error("CREATE CATEGORY ERROR:", err);
+    res.status(500).json({ error: "Failed to create category" });
+  }
+});
+app.put('/api/goals/:id', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const { id } = req.params;
     const userId = req.userId!;
-    const { name, type, icon, color } = req.body;
+    const { name, targetAmount, currentAmount } = req.body;
 
-    const db = loadDB();
-    const cat = db.categories[id];
+    const existing = await postgresDB
+      .select()
+      .from(schema.goals)
+      .where(eq(schema.goals.id, id));
 
-    if (!cat || cat.userId !== userId) {
-      res.status(404).json({ error: 'Category not found' });
+    if (existing.length === 0 || existing[0].userId !== userId) {
+      res.status(404).json({ error: "Goal not found" });
       return;
     }
 
-    if (name !== undefined) cat.name = name;
-    if (type !== undefined) cat.type = type;
-    if (icon !== undefined) cat.icon = icon;
-    if (color !== undefined) cat.color = color;
+    const updated = await postgresDB
+      .update(schema.goals)
+      .set({
+        name: name ?? existing[0].name,
+        targetAmount:
+          targetAmount !== undefined
+            ? Number(targetAmount)
+            : existing[0].targetAmount,
+        currentAmount:
+          currentAmount !== undefined
+            ? Number(currentAmount)
+            : existing[0].currentAmount,
+      })
+      .where(eq(schema.goals.id, id))
+      .returning();
 
-    saveDB(db);
-    res.json(cat);
-  });
+    const goal = updated[0];
 
-  app.delete('/api/categories/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
-    const { id } = req.params;
-    const userId = req.userId!;
+    if (goal.currentAmount >= goal.targetAmount) {
+      const achievement = await postgresDB
+        .select()
+        .from(schema.achievements)
+        .where(eq(schema.achievements.id, `ach_completed_${id}`));
 
-    const db = loadDB();
-    const cat = db.categories[id];
-
-    if (!cat || cat.userId !== userId) {
-      res.status(404).json({ error: 'Category not found' });
-      return;
+      if (achievement.length === 0) {
+        await postgresDB.insert(schema.achievements).values({
+          id: `ach_completed_${id}`,
+          userId,
+          title: "Goal Achiever",
+          description: `Completed savings goal ${goal.name}`,
+          icon: "Award",
+          dateEarned: new Date().toISOString().split("T")[0],
+        });
+      }
     }
 
-    delete db.categories[id];
-    saveDB(db);
-    res.json({ message: 'Category deleted successfully' });
-  });
+    res.json(goal);
 
+  } catch (err) {
+    console.error("UPDATE GOAL ERROR:", err);
+    res.status(500).json({ error: "Failed to update goal" });
+  }
+});
   // ==========================================
   // REMINDERS ENDPOINTS
   // ==========================================
-
-  app.get('/api/reminders', authenticateToken, (req: Request & { userId?: string }, res) => {
+  app.get('/api/reminders', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const db = loadDB();
 
-    const userReminders = Object.values(db.reminders).filter(r => r.userId === userId);
-    res.json(userReminders);
-  });
+    const reminders = await postgresDB
+      .select()
+      .from(schema.reminders)
+      .where(eq(schema.reminders.userId, userId));
 
-  app.post('/api/reminders', authenticateToken, (req: Request & { userId?: string }, res) => {
+    res.json(reminders);
+
+  } catch (err) {
+    console.error("GET REMINDERS ERROR:", err);
+    res.status(500).json({ error: "Failed to fetch reminders" });
+  }
+});
+app.post('/api/reminders', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const { title, amount, dueDate, type, isRecurring } = req.body;
+    const {
+  title,
+  amount,
+ dueDate,
+  type,
+  isPaid,
+  isRecurring,
+} = req.body;
 
-    if (!title || !amount || !dueDate || !type) {
-      res.status(400).json({ error: 'Title, amount, due date, and type are required' });
+    if (!title || amount === undefined || !dueDate || !type) {
+      res.status(400).json({
+        error: "Title, amount, due date, and type are required",
+      });
       return;
     }
 
-    const db = loadDB();
-    const remId = 'rem_' + Math.random().toString(36).substr(2, 9);
+    const reminderId = `rem_${randomUUID()}`;
+const newReminder = {
+  id: reminderId,
+  userId,
+  title,
+  amount: Number(amount),
+  dueDate,
+  type,
+  isPaid: isPaid ?? false,
+  isRecurring: isRecurring ?? false,
+};
+console.log("NEW REMINDER OBJECT:", newReminder);
+    await postgresDB
+      .insert(schema.reminders)
+      .values(newReminder);
 
-    const newReminder: Reminder = {
-      id: remId,
-      userId,
-      title,
-      amount: Number(amount),
-      dueDate,
-      type,
-      isPaid: false,
-      isRecurring: !!isRecurring
-    };
-
-    db.reminders[remId] = newReminder;
-    saveDB(db);
     res.status(201).json(newReminder);
-  });
 
-  app.put('/api/reminders/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
+  } catch (err) {
+    console.error("CREATE REMINDER ERROR:", err);
+    res.status(500).json({ error: "Failed to create reminder" });
+  }
+});
+app.put('/api/reminders/:id', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const { id } = req.params;
     const userId = req.userId!;
     const { title, amount, dueDate, type, isPaid, isRecurring } = req.body;
 
-    const db = loadDB();
-    const rem = db.reminders[id];
+    const existing = await postgresDB
+      .select()
+      .from(schema.reminders)
+      .where(eq(schema.reminders.id, id));
 
-    if (!rem || rem.userId !== userId) {
-      res.status(404).json({ error: 'Reminder not found' });
+    if (existing.length === 0 || existing[0].userId !== userId) {
+      res.status(404).json({ error: "Reminder not found" });
       return;
     }
 
-    if (title !== undefined) rem.title = title;
-    if (amount !== undefined) rem.amount = Number(amount);
-    if (dueDate !== undefined) rem.dueDate = dueDate;
-    if (type !== undefined) rem.type = type;
-    if (isRecurring !== undefined) rem.isRecurring = !!isRecurring;
+    const reminder = existing[0];
 
-    // Handle marking a reminder as paid and creating a physical transaction automatically!
-    if (isPaid === true && rem.isPaid === false) {
-      rem.isPaid = true;
+    await postgresDB
+      .update(schema.reminders)
+      .set({
+    title: title ?? reminder.title,
+    amount: amount ?? reminder.amount,
+    dueDate: dueDate ?? reminder.dueDate,
+    type: type ?? reminder.type,
+    isPaid: isPaid ?? reminder.isPaid,
+    isRecurring: isRecurring ?? reminder.isRecurring,
+})
+      .where(eq(schema.reminders.id, id));
 
-      // Automatically post a transaction representing this payment
-      const txId = 'tx_' + Math.random().toString(36).substr(2, 9);
-      db.transactions[txId] = {
-        id: txId,
-        userId,
-        amount: rem.amount,
-        type: rem.type === 'salary' ? 'income' : 'expense',
-        category: rem.type === 'salary' ? 'Salary' : rem.type === 'emi' ? 'EMI' : 'Bills',
-        description: `Paid: ${rem.title}`,
-        date: new Date().toISOString().split('T')[0],
-        isRecurring: rem.isRecurring,
-        recurrenceInterval: rem.isRecurring ? 'monthly' : 'none'
-      };
-    } else if (isPaid !== undefined) {
-      rem.isPaid = isPaid;
-    }
+    res.json({
+  ...reminder,
+  title: title ?? reminder.title,
+  amount: amount ?? reminder.amount,
+  dueDate: dueDate ?? reminder.dueDate,
+  type: type ?? reminder.type,
+  isPaid: isPaid ?? reminder.isPaid,
+  isRecurring: isRecurring ?? reminder.isRecurring,
+});
 
-    saveDB(db);
-    res.json(rem);
-  });
-
-  app.delete('/api/reminders/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
+  } catch (err) {
+    console.error("UPDATE REMINDER ERROR:", err);
+    res.status(500).json({ error: "Failed to update reminder" });
+  }
+});
+app.delete('/api/reminders/:id', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const { id } = req.params;
     const userId = req.userId!;
 
-    const db = loadDB();
-    const rem = db.reminders[id];
+    const existing = await postgresDB
+      .select()
+      .from(schema.reminders)
+      .where(eq(schema.reminders.id, id));
 
-    if (!rem || rem.userId !== userId) {
-      res.status(404).json({ error: 'Reminder not found' });
+    if (existing.length === 0 || existing[0].userId !== userId) {
+      res.status(404).json({ error: "Reminder not found" });
       return;
     }
 
-    delete db.reminders[id];
-    saveDB(db);
-    res.json({ message: 'Reminder deleted successfully' });
-  });
+    await postgresDB
+      .delete(schema.reminders)
+      .where(eq(schema.reminders.id, id));
 
+    res.json({ message: "Reminder deleted successfully" });
+
+  } catch (err) {
+    console.error("DELETE REMINDER ERROR:", err);
+    res.status(500).json({ error: "Failed to delete reminder" });
+  }
+});
+ 
   // ==========================================
   // CHALLENGES & ACHIEVEMENTS ENDPOINTS
   // ==========================================
-
-  app.get('/api/challenges', authenticateToken, (req: Request & { userId?: string }, res) => {
+app.get('/api/challenges', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const db = loadDB();
 
-    // Dynamically calculate progress on global/preset challenges based on user data
-    const txs = Object.values(db.transactions).filter(tx => tx.userId === userId && tx.type === 'expense');
-    const goals = Object.values(db.goals).filter(g => g.userId === userId);
+    const challenges = await postgresDB
+      .select()
+      .from(schema.challenges);
 
-    const mappedChallenges = db.challenges.map(ch => {
+    const transactions = await postgresDB
+      .select()
+      .from(schema.transactions)
+      .where(eq(schema.transactions.userId, userId));
+
+    const goals = await postgresDB
+      .select()
+      .from(schema.goals)
+      .where(eq(schema.goals.userId, userId));
+
+    const mappedChallenges = challenges.map(ch => {
       let currentVal = 0;
+
       if (ch.id === 'c1') {
-        // Food spending challenge
-        const foodSpent = txs
-          .filter(t => t.category.toLowerCase() === 'food')
+        currentVal = transactions
+          .filter(t => t.type === 'expense' && t.category.toLowerCase() === 'food')
           .reduce((sum, t) => sum + t.amount, 0);
-        currentVal = foodSpent;
-      } else if (ch.id === 'c2') {
-        // Savings added challenge
-        const totalSaved = goals.reduce((sum, g) => sum + g.currentAmount, 0);
-        currentVal = totalSaved;
-      } else if (ch.id === 'c3') {
-        // Entertainment / Misc cap
-        const extraSpent = txs
-          .filter(t => ['entertainment', 'shopping', 'others', 'travel'].includes(t.category.toLowerCase()))
-          .reduce((sum, t) => sum + t.amount, 0);
-        currentVal = extraSpent;
       }
 
-      const isCompleted = ch.type === 'expense_cap' 
-        ? (currentVal > 0 && currentVal <= ch.targetValue) 
-        : (currentVal >= ch.targetValue);
+      else if (ch.id === 'c2') {
+        currentVal = goals.reduce((sum, g) => sum + g.currentAmount, 0);
+      }
+
+      else if (ch.id === 'c3') {
+        currentVal = transactions
+          .filter(t =>
+            t.type === 'expense' &&
+            ['entertainment', 'shopping', 'others', 'travel'].includes(t.category.toLowerCase())
+          )
+          .reduce((sum, t) => sum + t.amount, 0);
+      }
+
+      const isCompleted =
+        ch.type === "expense_cap"
+          ? currentVal > 0 && currentVal <= ch.targetValue
+          : currentVal >= ch.targetValue;
 
       return {
         ...ch,
         currentValue: currentVal,
-        isCompleted
+        isCompleted,
       };
     });
 
     res.json(mappedChallenges);
-  });
 
-  app.get('/api/achievements', authenticateToken, (req: Request & { userId?: string }, res) => {
+  } catch (err) {
+    console.error("GET CHALLENGES ERROR:", err);
+    res.status(500).json({ error: "Failed to fetch challenges" });
+  }
+});
+app.get('/api/achievements', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const db = loadDB();
 
-    const achs = db.achievements[userId] || [];
-    res.json(achs);
-  });
+    const achievements = await postgresDB
+      .select()
+      .from(schema.achievements)
+      .where(eq(schema.achievements.userId, userId));
+
+    res.json(achievements);
+
+  } catch (err) {
+    console.error("GET ACHIEVEMENTS ERROR:", err);
+    res.status(500).json({ error: "Failed to fetch achievements" });
+  }
+});
 
   // ==========================================
   // AI ADVISOR ENDPOINT (using @google/genai)
@@ -1499,19 +1495,37 @@ app.get('/api/transactions', authenticateToken, (req: Request & { userId?: strin
 
   app.post('/api/ai/advise', authenticateToken, async (req: Request & { userId?: string }, res) => {
     const userId = req.userId!;
-    const db = loadDB();
+   const users = await postgresDB
+  .select()
+  .from(schema.users)
+  .where(eq(schema.users.id, userId));
 
-    const user = db.users[userId];
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
+if (users.length === 0) {
+  res.status(404).json({ error: "User not found" });
+  return;
+}
 
-    const txs = Object.values(db.transactions).filter(tx => tx.userId === userId);
-    const budgets = Object.values(db.budgets).filter(b => b.userId === userId);
-    const goals = Object.values(db.goals).filter(g => g.userId === userId);
-    const reminders = Object.values(db.reminders).filter(r => r.userId === userId);
+const user = users[0];
 
+const txs = await postgresDB
+  .select()
+  .from(schema.transactions)
+  .where(eq(schema.transactions.userId, userId));
+
+const budgets = await postgresDB
+  .select()
+  .from(schema.budgets)
+  .where(eq(schema.budgets.userId, userId));
+
+const goals = await postgresDB
+  .select()
+  .from(schema.goals)
+  .where(eq(schema.goals.userId, userId));
+
+const reminders = await postgresDB
+  .select()
+  .from(schema.reminders)
+  .where(eq(schema.reminders.userId, userId));
     // Build user financial summary
     const incomeTxs = txs.filter(t => t.type === 'income');
     const expenseTxs = txs.filter(t => t.type === 'expense');
@@ -1691,17 +1705,43 @@ Ensure the response strictly complies with the requested JSON schema.`
       return;
     }
 
-    const db = loadDB();
-    const user = db.users[userId];
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
+    const users = await postgresDB
+  .select()
+  .from(schema.users)
+  .where(eq(schema.users.id, userId));
 
-    const txs = Object.values(db.transactions).filter(tx => tx.userId === userId);
-    const budgets = Object.values(db.budgets).filter(b => b.userId === userId);
-    const goals = Object.values(db.goals).filter(g => g.userId === userId);
-    const reminders = Object.values(db.reminders).filter(r => r.userId === userId);
+const user = users[0];
+
+if (!user) {
+  res.status(404).json({ error: 'User not found' });
+  return;
+}
+
+
+const txs = await postgresDB
+  .select()
+  .from(schema.transactions)
+  .where(eq(schema.transactions.userId, userId));
+
+
+const budgets = await postgresDB
+  .select()
+  .from(schema.budgets)
+  .where(eq(schema.budgets.userId, userId));
+
+
+const goals = await postgresDB
+  .select()
+  .from(schema.goals)
+  .where(eq(schema.goals.userId, userId));
+
+
+const reminders = await postgresDB
+  .select()
+  .from(schema.reminders)
+  .where(eq(schema.reminders.userId, userId));
+
+   
 
     const incomeTxs = txs.filter(t => t.type === 'income');
     const expenseTxs = txs.filter(t => t.type === 'expense');
@@ -1713,7 +1753,8 @@ Ensure the response strictly complies with the requested JSON schema.`
 
     const categoryTotals: Record<string, number> = {};
     expenseTxs.forEach(t => {
-      categoryTotals[t.category] = (categoryTotals[t.category] || 0) + t.amount;
+     categoryTotals[t.category] =
+  (categoryTotals[t.category] || 0) + Number(t.amount);
     });
 
     const categoryBreakdown = Object.entries(categoryTotals)
@@ -2066,70 +2107,133 @@ Notification text to parse: "${text}"`;
     res.json({ parsed });
   });
 
-  app.get('/api/notifications/pending', authenticateToken, (req: Request & { userId?: string }, res) => {
+  app.get('/api/notifications/pending', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const db = loadDB();
-    const list = Object.values(db.notifications || {}).filter(n => n.userId === userId);
-    // Sort descending by timestamp
-    list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-    res.json(list);
-  });
+
+    const notifications = await postgresDB
+      .select()
+      .from(schema.notifications)
+      .where(eq(schema.notifications.userId, userId));
+
+    notifications.sort(
+      (a, b) =>
+        new Date(b.timestamp).getTime() -
+        new Date(a.timestamp).getTime()
+    );
+
+    res.json(notifications);
+
+  } catch(err) {
+    console.error("GET NOTIFICATIONS ERROR:", err);
+    res.status(500).json({
+      error:"Failed to fetch notifications"
+    });
+  }
+});
 
   app.post('/api/notifications/pending', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
+
     const userId = req.userId!;
     const { text } = req.body;
 
     if (!text) {
-      res.status(400).json({ error: 'Notification text is required' });
+      res.status(400).json({
+        error:'Notification text is required'
+      });
       return;
     }
+     const parsed = await parseNotificationWithAI(text);
 
-    const db = loadDB();
-    const id = 'notif_' + Math.random().toString(36).substr(2, 9);
-    const parsed = await parseNotificationWithAI(text);
+const pendingAlert = {
+  id: `notif_${randomUUID()}`,
+  userId,
+  text,
+  timestamp: new Date().toISOString(),
+  parsed: JSON.stringify(parsed),
+};
 
-    const pendingAlert = {
-      id,
-      userId,
-      text,
-      timestamp: new Date().toISOString(),
-      parsed
-    };
+    await postgresDB
+      .insert(schema.notifications)
+      .values(pendingAlert);
 
-    if (!db.notifications) {
-      db.notifications = {};
-    }
-    db.notifications[id] = pendingAlert;
-    saveDB(db);
 
     res.json(pendingAlert);
-  });
 
-  app.delete('/api/notifications/pending/:id', authenticateToken, (req: Request & { userId?: string }, res) => {
-    const { id } = req.params;
-    const db = loadDB();
 
-    if (db.notifications && db.notifications[id]) {
-      delete db.notifications[id];
-      saveDB(db);
-      res.json({ success: true });
-    } else {
-      res.status(404).json({ error: 'Notification not found' });
-    }
-  });
+  } catch(err) {
+    console.error("CREATE NOTIFICATION ERROR:",err);
+
+    res.status(500).json({
+      error:"Failed to save notification"
+    });
+  }
+});
+  app.delete('/api/notifications/pending/:id',
+authenticateToken,
+async(req: Request & { userId?: string },res)=>{
+
+try{
+
+const userId=req.userId!;
+const {id}=req.params;
+
+
+await postgresDB
+.delete(schema.notifications)
+.where(
+  and(
+    eq(schema.notifications.id,id),
+    eq(schema.notifications.userId,userId)
+  )
+);
+
+
+res.json({
+ success:true
+});
+
+
+}catch(err){
+
+console.error("DELETE NOTIFICATION ERROR:",err);
+
+res.status(500).json({
+ error:"Failed to delete notification"
+});
+
+}
+
+});
 
   // ==========================================
   // EXPORT / IMPORT DATA ENDPOINTS
   // ==========================================
 
-  app.get('/api/reports/export', authenticateToken, (req: Request & { userId?: string }, res) => {
+ app.get('/api/reports/export', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
-    const db = loadDB();
 
-    const userTxs = Object.values(db.transactions).filter(tx => tx.userId === userId);
-    const userBudgets = Object.values(db.budgets).filter(b => b.userId === userId);
-    const userGoals = Object.values(db.goals).filter(g => g.userId === userId);
-    const userReminders = Object.values(db.reminders).filter(r => r.userId === userId);
+    const userTxs = await postgresDB
+      .select()
+      .from(schema.transactions)
+      .where(eq(schema.transactions.userId, userId));
+
+    const userBudgets = await postgresDB
+      .select()
+      .from(schema.budgets)
+      .where(eq(schema.budgets.userId, userId));
+
+    const userGoals = await postgresDB
+      .select()
+      .from(schema.goals)
+      .where(eq(schema.goals.userId, userId));
+
+    const userReminders = await postgresDB
+      .select()
+      .from(schema.reminders)
+      .where(eq(schema.reminders.userId, userId));
 
     res.json({
       transactions: userTxs,
@@ -2137,68 +2241,94 @@ Notification text to parse: "${text}"`;
       goals: userGoals,
       reminders: userReminders
     });
-  });
 
-  app.post('/api/reports/import', authenticateToken, (req: Request & { userId?: string }, res) => {
+  } catch(err) {
+    console.error("EXPORT ERROR:", err);
+    res.status(500).json({
+      error:"Failed to export data"
+    });
+  }
+});
+
+ app.post('/api/reports/import', authenticateToken, async (req: Request & { userId?: string }, res) => {
+  try {
     const userId = req.userId!;
     const { transactions, budgets, goals, reminders } = req.body;
 
-    const db = loadDB();
 
-    // Helper to merge imported items securely with unique local IDs
     if (Array.isArray(transactions)) {
-      transactions.forEach((tx: any) => {
-        const id = 'tx_' + Math.random().toString(36).substr(2, 9);
-        db.transactions[id] = {
-          ...tx,
-          id,
+      for (const tx of transactions) {
+        await postgresDB.insert(schema.transactions).values({
+          id: `tx_${randomUUID()}`,
           userId,
-          amount: Number(tx.amount || 0)
-        };
-      });
+          amount: Number(tx.amount || 0),
+          type: tx.type,
+          category: tx.category,
+          description: tx.description,
+          paymentMethod: tx.paymentMethod,
+          date: tx.date,
+          notes: tx.notes,
+          isRecurring: tx.isRecurring,
+          recurrenceInterval: tx.recurrenceInterval,
+          upiRef: tx.upiRef,
+          isOffline: tx.isOffline,
+          syncStatus: tx.syncStatus
+        });
+      }
     }
+
 
     if (Array.isArray(budgets)) {
-      budgets.forEach((b: any) => {
-        const id = 'bud_' + Math.random().toString(36).substr(2, 9);
-        db.budgets[id] = {
-          ...b,
-          id,
+      for (const b of budgets) {
+        await postgresDB.insert(schema.budgets).values({
+          id: `bud_${randomUUID()}`,
           userId,
+          category: b.category,
           amount: Number(b.amount || 0)
-        };
-      });
+        });
+      }
     }
+
 
     if (Array.isArray(goals)) {
-      goals.forEach((g: any) => {
-        const id = 'goal_' + Math.random().toString(36).substr(2, 9);
-        db.goals[id] = {
-          ...g,
-          id,
+      for (const g of goals) {
+        await postgresDB.insert(schema.goals).values({
+          id: `goal_${randomUUID()}`,
           userId,
+          name: g.name,
           targetAmount: Number(g.targetAmount || 0),
           currentAmount: Number(g.currentAmount || 0)
-        };
-      });
+        });
+      }
     }
+
 
     if (Array.isArray(reminders)) {
-      reminders.forEach((r: any) => {
-        const id = 'rem_' + Math.random().toString(36).substr(2, 9);
-        db.reminders[id] = {
-          ...r,
-          id,
+      for (const r of reminders) {
+        await postgresDB.insert(schema.reminders).values({
+          id: `rem_${randomUUID()}`,
           userId,
-          amount: Number(r.amount || 0)
-        };
-      });
+          title: r.title,
+          amount: Number(r.amount || 0),
+          dueDate: r.dueDate,
+          isPaid: r.isPaid
+        });
+      }
     }
 
-    saveDB(db);
-    res.json({ success: true, message: 'Financial data imported successfully!' });
-  });
 
+    res.json({
+      success:true,
+      message:'Financial data imported successfully!'
+    });
+
+  } catch(err) {
+    console.error("IMPORT ERROR:", err);
+    res.status(500).json({
+      error:"Failed to import data"
+    });
+  }
+});
   // Global Error Handler Middleware
   app.use((err: any, req: Request, res: Response, next: any) => {
     console.error('Express Global Error:', err);
@@ -2206,6 +2336,38 @@ Notification text to parse: "${text}"`;
       res.status(500).json({ error: err.message || 'Internal Server Error' });
     }
   });
+// Seed challenges if table is empty
+const existingChallenges = await postgresDB
+  .select()
+  .from(schema.challenges);
+
+if (existingChallenges.length === 0) {
+  await postgresDB.insert(schema.challenges).values([
+    {
+      id: "c1",
+      title: "Save ₹500",
+      description: "Save 500 rupees within 7 days",
+      type: "savings",
+      targetValue: 500,
+    },
+    {
+      id: "c2",
+      title: "Track Expenses",
+      description: "Track expenses daily for 30 days",
+      type: "tracking",
+      targetValue: 30,
+    },
+    {
+      id: "c3",
+      title: "No Extra Spending",
+      description: "Avoid unnecessary spending for 14 days",
+      type: "budget",
+      targetValue: 14,
+    },
+  ]);
+
+  console.log("✅ Challenges seeded");
+}
 
   // ==========================================
   // STATIC ASSETS AND VITE MIDDLEWARE

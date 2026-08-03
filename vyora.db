@@ -7,7 +7,7 @@
       "securityQuestion": "What was your first pet's name?",
       "securityAnswer": "lovebirds",
       "theme": "dark",
-      "financialScore": 660,
+      "financialScore": 653,
       "passwordHash": "$2b$10$TNk8H16uHgjxwsPEDG7s4eHyKEDM4fN9m7MiQGUlgEuE/JxJzj5Ou"
     },
     "usr_e1ncei3hn": {
@@ -19,9 +19,68 @@
       "theme": "light",
       "financialScore": 65,
       "passwordHash": "$2b$10$MN1CYmW0jbgN4GWKrC8L.erA/fz3toWD/UoahLFuJsPe7yCHr.YW6"
+    },
+    "usr_6daf4bfd-9a06-4bbd-a63a-8a87c3bb29b9": {
+      "id": "usr_6daf4bfd-9a06-4bbd-a63a-8a87c3bb29b9",
+      "email": "migrationtest123@test.com",
+      "name": "Migration Test",
+      "securityQuestion": "What was your first pet's name?",
+      "securityAnswer": "dog",
+      "theme": "light",
+      "financialScore": 65,
+      "passwordHash": "$2b$10$X4vvs8nuAQlMQCDErbGjeerDBg/Dhnq/yIUBA6G/I4EaJUA8mnJAO"
+    },
+    "usr_544c7d3c-6f78-4342-8203-6fbfb903927b": {
+      "id": "usr_544c7d3c-6f78-4342-8203-6fbfb903927b",
+      "email": "test2@gmail.com",
+      "name": "migration tst",
+      "securityQuestion": "What was your first pet's name?",
+      "securityAnswer": "dog",
+      "theme": "light",
+      "financialScore": 65,
+      "passwordHash": "$2b$10$1ctCgiHzMyU0z0qkbJgvYe/76e0MQXimkgo/.9FguB/NqBBfsfx5C"
+    },
+    "usr_268c0c8c-b51b-4e45-8f16-c7dad92914f4": {
+      "id": "usr_268c0c8c-b51b-4e45-8f16-c7dad92914f4",
+      "email": "postgres_test@gmail.com",
+      "name": "Test PostgreSQL",
+      "securityQuestion": "What was your first pet's name?",
+      "securityAnswer": "dog",
+      "theme": "light",
+      "financialScore": 65,
+      "passwordHash": "$2b$10$WyqjGA38F56o3hcJW.uLXuPK.dSvf4KGObq3om1DeT1LNZ6u5nTNi"
+    },
+    "usr_429a3b96-a476-4ba7-b390-67028c3b4769": {
+      "id": "usr_429a3b96-a476-4ba7-b390-67028c3b4769",
+      "email": "vyoratest123@gmail.com",
+      "name": "Vyora Test",
+      "securityQuestion": "What was your first pet's name?",
+      "securityAnswer": "dog",
+      "theme": "light",
+      "financialScore": 65,
+      "passwordHash": "$2b$10$bM8GogKEOEdwzzKkYSzDYuJnRYELx4ymz01Y7sF9WKR0c/Tm1hbni"
     }
   },
-  "transactions": {},
+  "transactions": {
+    "tx_4434b10d-80ef-45d6-946c-d34427d74606": {
+      "id": "tx_4434b10d-80ef-45d6-946c-d34427d74606",
+      "userId": "usr_445d09d7x",
+      "amount": 500,
+      "type": "expense",
+      "category": "Food",
+      "description": "migration test",
+      "paymentMethod": "UPI",
+      "date": "2026-07-29",
+      "notes": "",
+      "isRecurring": false,
+      "recurrenceInterval": "none",
+      "upiRef": "",
+      "isOffline": false,
+      "syncStatus": "synced",
+      "createdAt": "2026-07-29T04:20:23.495Z",
+      "updatedAt": "2026-07-29T04:20:23.495Z"
+    }
+  },
   "budgets": {},
   "goals": {},
   "categories": {},
@@ -53,6 +112,46 @@
         "description": "Registered your brand new Vyora account.",
         "icon": "UserPlus",
         "dateEarned": "2026-07-18"
+      }
+    ],
+    "usr_6daf4bfd-9a06-4bbd-a63a-8a87c3bb29b9": [
+      {
+        "id": "ach_1",
+        "userId": "usr_6daf4bfd-9a06-4bbd-a63a-8a87c3bb29b9",
+        "title": "Welcome to Vyora",
+        "description": "Registered your brand new Vyora account.",
+        "icon": "UserPlus",
+        "dateEarned": "2026-07-28"
+      }
+    ],
+    "usr_544c7d3c-6f78-4342-8203-6fbfb903927b": [
+      {
+        "id": "ach_1",
+        "userId": "usr_544c7d3c-6f78-4342-8203-6fbfb903927b",
+        "title": "Welcome to Vyora",
+        "description": "Registered your brand new Vyora account.",
+        "icon": "UserPlus",
+        "dateEarned": "2026-07-28"
+      }
+    ],
+    "usr_268c0c8c-b51b-4e45-8f16-c7dad92914f4": [
+      {
+        "id": "ach_1",
+        "userId": "usr_268c0c8c-b51b-4e45-8f16-c7dad92914f4",
+        "title": "Welcome to Vyora",
+        "description": "Registered your brand new Vyora account.",
+        "icon": "UserPlus",
+        "dateEarned": "2026-07-28"
+      }
+    ],
+    "usr_429a3b96-a476-4ba7-b390-67028c3b4769": [
+      {
+        "id": "ach_1",
+        "userId": "usr_429a3b96-a476-4ba7-b390-67028c3b4769",
+        "title": "Welcome to Vyora",
+        "description": "Registered your brand new Vyora account.",
+        "icon": "UserPlus",
+        "dateEarned": "2026-07-28"
       }
     ]
   },
