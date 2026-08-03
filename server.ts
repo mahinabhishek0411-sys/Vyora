@@ -2281,11 +2281,12 @@ res.status(500).json({
     if (Array.isArray(budgets)) {
       for (const b of budgets) {
         await postgresDB.insert(schema.budgets).values({
-          id: `bud_${randomUUID()}`,
-          userId,
-          category: b.category,
-          amount: Number(b.amount || 0)
-        });
+  id: `bud_${randomUUID()}`,
+  userId,
+  category: b.category,
+  amount: Number(b.amount || 0),
+  month: b.month || new Date().toISOString().slice(0, 7)
+});
       }
     }
 
@@ -2293,26 +2294,28 @@ res.status(500).json({
     if (Array.isArray(goals)) {
       for (const g of goals) {
         await postgresDB.insert(schema.goals).values({
-          id: `goal_${randomUUID()}`,
-          userId,
-          name: g.name,
-          targetAmount: Number(g.targetAmount || 0),
-          currentAmount: Number(g.currentAmount || 0)
-        });
+  id: `goal_${randomUUID()}`,
+  userId,
+  name: g.name,
+  targetAmount: Number(g.targetAmount || 0),
+  currentAmount: Number(g.currentAmount || 0),
+  dateCreated: g.dateCreated || new Date().toISOString()
+});
       }
     }
 
 
     if (Array.isArray(reminders)) {
       for (const r of reminders) {
-        await postgresDB.insert(schema.reminders).values({
-          id: `rem_${randomUUID()}`,
-          userId,
-          title: r.title,
-          amount: Number(r.amount || 0),
-          dueDate: r.dueDate,
-          isPaid: r.isPaid
-        });
+    await postgresDB.insert(schema.reminders).values({
+  id: `rem_${randomUUID()}`,
+  userId,
+  title: r.title,
+  amount: Number(r.amount || 0),
+  dueDate: r.dueDate,
+  type: r.type || "general",
+  isPaid: r.isPaid || false
+});
       }
     }
 
